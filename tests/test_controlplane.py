@@ -39,10 +39,15 @@ DEVICES = {
 
 
 class StubPlane(ControlPlane):
-    def __init__(self, payload=None, path=None, headers=None):
+    """Records calls and hands back canned payloads, per path suffix."""
+
+    def __init__(self, payload=None, path=None, headers=None, routes=None,
+                 per_path=None):
         super().__init__(path=path)
         self.payload = DEVICES if payload is None else payload
         self.resp_headers = headers or {}
+        self.routes_payload = routes
+        self.per_path = per_path or {}
         self.calls = []
 
     def request(self, method, path, body=None, key=None, headers=None,
@@ -51,9 +56,16 @@ class StubPlane(ControlPlane):
             "method": method, "path": path, "body": body, "key": key,
             "headers": headers or {}, "content_type": content_type,
         })
+        payload = self.payload
+        for suffix, value in self.per_path.items():
+            if path.endswith(suffix) or suffix in path:
+                payload = value
+                break
+        if self.routes_payload is not None and path.endswith("/routes"):
+            payload = self.routes_payload
         if want_headers:
-            return self.payload, self.resp_headers
-        return self.payload
+            return payload, self.resp_headers
+        return payload
 
 
 class AuthTests(unittest.TestCase):
@@ -101,8 +113,36 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(mac["hostname"], "mac")
         self.assertEqual(mac["ipv4"], "100.101.1.11")
         self.assertEqual(router["ipv6"], "fd7a:115c:a1e0::2")
-        self.assertTrue(router["isExitNode"])
         self.assertTrue(mac["keyExpiryDisabled"])
+
+    def test_device_list_does_not_invent_route_state(self):
+        """The list endpoint no longer reports routes; never fake them.
+
+        Showing an exit-node or 待批准 badge from stale/absent data is worse
+        than showing nothing, so route state is only filled in on request.
+        """
+        for device in StubPlane().devices()["devices"]:
+            self.assertEqual(device["advertisedRoutes"], [])
+            self.assertEqual(device["enabledRoutes"], [])
+            self.assertFalse(device["isExitNode"])
+
+    def test_with_routes_fills_in_advertised_and_enabled(self):
+        plane = StubPlane(routes={"advertisedRoutes": ["10.0.0.0/8", "0.0.0.0/0"],
+                                  "enabledRoutes": ["10.0.0.0/8"]})
+        out = plane.devices(with_routes=True)
+        device = out["devices"][0]
+        self.assertEqual(device["enabledRoutes"], ["10.0.0.0/8"])
+        # Exit routes are approved through setExitNode, not the routes list, so
+        # they must not show up as "pending approval".
+        self.assertEqual(device["pendingRoutes"], [])
+        self.assertFalse(device["isExitNode"])
+        route_calls = [c for c in plane.calls if c["path"].endswith("/routes")]
+        self.assertEqual(len(route_calls), 2, "one lookup per device")
+
+    def test_exit_node_is_derived_from_enabled_routes(self):
+        plane = StubPlane(routes={"advertisedRoutes": ["0.0.0.0/0"],
+                                  "enabledRoutes": ["0.0.0.0/0"]})
+        self.assertTrue(plane.devices(with_routes=True)["devices"][0]["isExitNode"])
 
     def test_name_validation(self):
         plane = StubPlane()

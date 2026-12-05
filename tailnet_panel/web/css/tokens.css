@@ -1,0 +1,142 @@
+/* Design tokens. Every colour used anywhere else in the app comes from here,
+   so the light/dark pair stays in sync and a rebrand is a single file. */
+
+:root {
+  color-scheme: light;
+
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #fafbfc;
+  --surface-3: #f0f2f5;
+  --border: #e3e7ed;
+  --border-soft: #edf0f4;
+  --border-strong: #d2d9e2;
+
+  --text: #10151c;
+  --text-2: #3f4a57;
+  --muted: #66717e;
+  --muted-2: #96a0ac;
+
+  --accent: #0b6bcb;
+  --accent-2: #085aa9;
+  --accent-soft: #e8f2fd;
+  --accent-ring: rgba(11, 107, 203, 0.18);
+
+  --ok: #0d7a54;
+  --ok-soft: #e6f6ee;
+  --warn: #9a6109;
+  --warn-soft: #fdf2e0;
+  --bad: #bd2a1c;
+  --bad-soft: #fdecea;
+  --info: #0b6bcb;
+  --info-soft: #e8f2fd;
+
+  --radius: 14px;
+  --radius-sm: 9px;
+  --radius-xs: 6px;
+
+  --shadow-1: 0 1px 2px rgba(16, 21, 28, 0.05), 0 1px 3px rgba(16, 21, 28, 0.04);
+  --shadow-2: 0 18px 44px -18px rgba(16, 21, 28, 0.28);
+  --shadow-pop: 0 24px 60px -24px rgba(16, 21, 28, 0.4);
+
+  --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Mono",
+          Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", sans-serif;
+
+  --side-w: 232px;
+  --top-h: 60px;
+
+  /* syntax highlighting for the policy editor */
+  --syn-comment: #8b98a6;
+  --syn-string: #1f7a4d;
+  --syn-key: #0b5aa8;
+  --syn-num: #9a4d09;
+  --syn-punct: #7c8896;
+  --syn-hit: rgba(250, 190, 60, 0.22);
+  --syn-hit-border: #d69b32;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b0f15;
+  --surface: #121820;
+  --surface-2: #161d26;
+  --surface-3: #1b2330;
+  --border: #232c39;
+  --border-soft: #1c2430;
+  --border-strong: #2f3a4a;
+
+  --text: #e7eef6;
+  --text-2: #b3bfcd;
+  --muted: #8b97a6;
+  --muted-2: #6a7687;
+
+  --accent: #4b9dff;
+  --accent-2: #74b4ff;
+  --accent-soft: #10243c;
+  --accent-ring: rgba(75, 157, 255, 0.24);
+
+  --ok: #3ddc97;
+  --ok-soft: #0e2a1f;
+  --warn: #f2b755;
+  --warn-soft: #2a2011;
+  --bad: #ff7262;
+  --bad-soft: #2d1715;
+  --info: #4b9dff;
+  --info-soft: #10243c;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 18px 44px -18px rgba(0, 0, 0, 0.7);
+  --shadow-pop: 0 24px 60px -24px rgba(0, 0, 0, 0.8);
+
+  --syn-comment: #6f7d8d;
+  --syn-string: #7fdba6;
+  --syn-key: #78b8ff;
+  --syn-num: #f0b25e;
+  --syn-punct: #8b98a8;
+  --syn-hit: rgba(242, 183, 85, 0.16);
+  --syn-hit-border: #a9772a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg: #0b0f15;
+    --surface: #121820;
+    --surface-2: #161d26;
+    --surface-3: #1b2330;
+    --border: #232c39;
+    --border-soft: #1c2430;
+    --border-strong: #2f3a4a;
+
+    --text: #e7eef6;
+    --text-2: #b3bfcd;
+    --muted: #8b97a6;
+    --muted-2: #6a7687;
+
+    --accent: #4b9dff;
+    --accent-2: #74b4ff;
+    --accent-soft: #10243c;
+    --accent-ring: rgba(75, 157, 255, 0.24);
+
+    --ok: #3ddc97;
+    --ok-soft: #0e2a1f;
+    --warn: #f2b755;
+    --warn-soft: #2a2011;
+    --bad: #ff7262;
+    --bad-soft: #2d1715;
+    --info: #4b9dff;
+    --info-soft: #10243c;
+
+    --syn-comment: #6f7d8d;
+    --syn-string: #7fdba6;
+    --syn-key: #78b8ff;
+    --syn-num: #f0b25e;
+    --syn-punct: #8b98a8;
+    --syn-hit: rgba(242, 183, 85, 0.16);
+    --syn-hit-border: #a9772a;
+  }
+}

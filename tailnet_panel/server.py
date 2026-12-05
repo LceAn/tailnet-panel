@@ -80,12 +80,17 @@ def valid_ip(value: str) -> bool:
 
 
 def static_assets() -> Dict[str, Path]:
-    """Map URL path -> file for every asset shipped in ``web/``."""
+    """Map URL path -> file for every asset shipped in ``web/``.
+
+    Walks subdirectories too, so the front end can be split into ``css/`` and
+    ``js/`` modules instead of one 900-line script.
+    """
     assets: Dict[str, Path] = {}
     if WEB_DIR.is_dir():
-        for path in WEB_DIR.iterdir():
+        for path in WEB_DIR.rglob("*"):
             if path.is_file() and path.suffix in CONTENT_TYPES:
-                assets["/" + path.name] = path
+                rel = path.relative_to(WEB_DIR).as_posix()
+                assets["/" + rel] = path
     return assets
 
 
@@ -272,9 +277,15 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/netcheck": self.runtime.backend.netcheck,
             "/api/local/prefs": self.runtime.backend.prefs,
             "/api/account": self.account_info,
-            "/api/cp/devices": self.runtime.cp.devices,
+            "/api/cp/devices": lambda: self.runtime.cp.devices(
+                with_routes=query.get("routes", ["0"])[0] == "1"),
+            "/api/cp/device": lambda: self.device_detail(query),
             "/api/cp/acl": self.runtime.cp.acl_get,
             "/api/cp/dns": self.runtime.cp.dns_get,
+            "/api/cp/users": self.runtime.cp.users,
+            "/api/cp/keys": self.runtime.cp.keys,
+            "/api/cp/settings": self.runtime.cp.settings,
+            "/api/cp/webhooks": self.runtime.cp.webhooks,
             "/api/local/whois": lambda: self.whois(query),
             "/api/ping": lambda: self.ping(query),
         }
@@ -323,9 +334,32 @@ class BaseHandler(BaseHTTPRequestHandler):
         if path == "/api/cp/acl/validate":
             return self.api(lambda: self.runtime.cp.acl_validate(str(body.get("acl") or "")))
 
+        if path == "/api/cp/acl/preview":
+            kind = str(body.get("type") or "user")
+            target = str(body.get("previewFor") or "")
+            return self.api(lambda: self.runtime.cp.acl_preview(
+                str(body.get("acl") or ""), kind, target))
+
+        if path == "/api/cp/keys":
+            return self.api(lambda: self.runtime.cp.key_create(body))
+
         if path == "/api/cp/dns":
             sub = (query.get("sub", [""])[0] or "").strip()
             return self.api(lambda: self.runtime.cp.dns_set(sub, body))
+
+        self.send_json(404, {"error": "not found", "code": "not_found"})
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        if not self.require_write():
+            return
+        url = urlparse(self.path)
+        try:
+            body = self.read_body()
+        except Exception as exc:  # noqa: BLE001
+            return self.fail(exc)
+
+        if url.path == "/api/cp/settings":
+            return self.api(lambda: self.runtime.cp.settings_update(body))
 
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -342,6 +376,12 @@ class BaseHandler(BaseHTTPRequestHandler):
             if not device_id:
                 return self.send_json(400, {"error": "缺少 id", "code": "bad_request"})
             return self.api(lambda: self.runtime.cp.device_delete(device_id))
+
+        if url.path == "/api/cp/keys":
+            key_id = (parse_qs(url.query).get("id", [""])[0] or "").strip()
+            if not key_id:
+                return self.send_json(400, {"error": "缺少 id", "code": "bad_request"})
+            return self.api(lambda: self.runtime.cp.key_delete(key_id))
 
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -389,6 +429,14 @@ class BaseHandler(BaseHTTPRequestHandler):
             raise PanelError("ip 参数不合法", code="bad_request", status=400)
         text = self.runtime.backend.whois(ip)
         return {"ok": bool(text), "text": text}
+
+    def device_detail(self, query: Dict[str, list]) -> Dict[str, Any]:
+        device_id = (query.get("id", [""])[0] or "").strip()
+        # Device IDs are opaque to us, but keep them in a shape that cannot be
+        # stitched into a different API path.
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", device_id):
+            raise PanelError("id 参数不合法", code="bad_request", status=400)
+        return self.runtime.cp.device_detail(device_id)
 
     def ping(self, query: Dict[str, list]) -> Dict[str, Any]:
         ip = (query.get("ip", [""])[0] or "").strip()

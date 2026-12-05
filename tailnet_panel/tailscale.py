@@ -12,6 +12,7 @@ Functions prefixed ``parse_``/``build_`` are pure and covered by tests; the
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -147,8 +148,10 @@ def parse_prefs(raw: Dict[str, Any]) -> Dict[str, Any]:
         "hostname": raw.get("Hostname") or "",
         "running": bool(raw.get("WantRunning")) and not raw.get("LoggedOut"),
         "ssh": bool(raw.get("RunSSH")),
+        "autoUpdate": bool(raw.get("AutoUpdate")),
         "advertiseExitNode": any(r in ("0.0.0.0/0", "::/0") for r in routes),
-        "advertiseRoutes": routes,
+        "advertiseRoutes": [r for r in routes if r not in ("0.0.0.0/0", "::/0")],
+        "advertiseTags": raw.get("AdvertiseTags") or [],
     }
 
 
@@ -326,6 +329,8 @@ class Tailscale:
             ("shieldsUp", "--shields-up"),
             ("exitNodeAllowLAN", "--exit-node-allow-lan-access"),
             ("ssh", "--ssh"),
+            ("autoUpdate", "--auto-update"),
+            ("advertiseExitNode", "--advertise-exit-node"),
         )
         for key, flag in flags:
             if key in patch:
@@ -339,6 +344,21 @@ class Tailscale:
                     raise TailscaleError("主机名只能包含字母、数字、点与连字符",
                                          code="bad_request", status=400)
                 args.append("--hostname=" + hostname)
+        if "advertiseRoutes" in patch:
+            routes = patch["advertiseRoutes"] or []
+            if isinstance(routes, str):
+                routes = [r for r in routes.replace(" ", "").split(",") if r]
+            clean = [str(r).strip() for r in routes if str(r).strip()]
+            for cidr in clean:
+                try:
+                    ipaddress.ip_network(cidr, strict=False)
+                except ValueError:
+                    raise TailscaleError(
+                        "「%s」不是合法的网段，应形如 192.168.1.0/24" % cidr,
+                        code="bad_request", status=400)
+            # An empty list must clear the advertisement, which the CLI spells
+            # as --advertise-routes= (an empty value), not by omitting the flag.
+            args.append("--advertise-routes=" + ",".join(clean))
 
         if len(args) == 1:
             return self.prefs()

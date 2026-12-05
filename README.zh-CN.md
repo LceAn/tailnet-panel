@@ -20,6 +20,10 @@
 
 ![设备管理](docs/screenshots/device.png)
 
+访问策略编辑器：先校验、再模拟「谁能访问什么」（会指出命中的规则行并跳过去），最后带 ETag 保存：
+
+![访问策略](docs/screenshots/policy.png)
+
 ## 为什么要有它
 
 官方管理台是个网页：每看一眼设备，就要登录一次、绕公网一圈。开源桌面客户端又少得可怜 —— Windows 上基本只有一款，而且 2025 年 5 月就停更了，原因正是它绑死了 tailscaled 的私有 LocalAPI，而那个接口每个版本都在变。
@@ -30,13 +34,16 @@
 - **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
 - **零依赖。** 只用标准库，一个进程，一个目录。
 
-## 三个页面
+## 六个页面
 
-| 页面       | 需要令牌吗 | 能做什么                                                                                                                     |
-| -------- | ----- | ------------------------------------------------------------------------------------------------------------------------ |
-| **概览**   | 不需要   | 设备表（MagicDNS 名、IPv4、系统、直连/中继及其节点、上下行流量、密钥过期徽标）、点 IP 复制、`tailscale ping` 实测延迟与路径、复制 `tailscale ssh` 命令、网络体检面板（DERP 延迟条形图） |
-| **本机设置** | 不需要   | 连接/断开、切换出口节点、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、本机主机名、`whois` 反查                                              |
-| **账户管理** | 需要    | 逐台设备管理：改名、标签、**密钥永不过期**、授权、出口节点、**按已宣告网段逐条批准子网路由**、删除（一次提交，部分失败会指出是哪一项）；tailnet 全局 DNS（MagicDNS、域名服务器、搜索域）；ACL 策略原文编辑（校验 → 带 ETag 保存 → 摘要预览） |
+| 页面        | 需要令牌吗     | 能做什么                                                                                                |
+| --------- | --------- | --------------------------------------------------------------------------------------------------- |
+| **概览**    | 不需要       | 五个可点筛选的统计卡、需要处理清单（密钥将过期 / 待批准路由 / 可更新）、本机状态卡、网络体检（DERP 延迟条形图）                                     |
+| **设备**    | 不需要       | 设备表：MagicDNS 名、IPv4、系统、直连/中继及其节点、密钥过期徽标；点任意一行打开抽屉，改标签、密钥过期、授权、出口节点、**按已宣告网段逐条批准子网路由**，一次提交成一个 diff |
+| **网络**    | 写 DNS 需要  | MagicDNS、域名服务器、搜索域的增删与保存，以及 `tailscale netcheck` 体检面板                                               |
+| **访问策略**  | 需要        | HuJSON 编辑器（语法高亮、行号、自动换行）；校验草稿不落盘；**模拟**某用户或 `IP:端口` 会被哪些规则命中，并跳到对应行；实时结构大纲；常用片段插入；保存带 ETag 冲突保护 |
+| **账户**    | 需要        | 令牌配置/轮换、成员列表、访问密钥（新建 / 吊销）、tailnet 全局设置（审批、自动更新、HTTPS、流日志、密钥有效期）、Webhook |
+| **本机设置**  | 不需要       | 连接/断开、切换出口节点、宣告子网路由、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、自动更新、`whois` 反查         |
 
 ## 安装
 
@@ -116,11 +123,12 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 2. 按需勾权限：
    | 权限              | 解锁的功能              |
    | --------------- | ------------------ |
-   | `devices:read`  | 账户设备表              |
-   | `devices:write` | 改名、标签、密钥过期、删除      |
-   | `routes:write`  | 批准子网路由 / 出口节点      |
-   | `dns`           | MagicDNS、域名服务器、搜索域 |
-   | `policy_file`   | 读写 ACL 策略          |
+   | `devices:read`  | 账户设备表                    |
+   | `devices:write` | 改名、标签、密钥过期、删除、访问密钥      |
+   | `routes:write`  | 批准子网路由 / 出口节点            |
+   | `dns`           | MagicDNS、域名服务器、搜索域         |
+   | `policy_file`   | 读写 ACL 策略                  |
+   | `settings`      | tailnet 全局开关与密钥有效期         |
 3. 粘进 **账户管理**。保存前会先调 `/tailnet/-/devices` 验证，令牌无效直接拒绝并丢弃。
 
 验证通过之前不会往磁盘写任何东西。
@@ -153,10 +161,15 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `GET`                 | `/api/local/whois?ip=`            | `tailscale whois`                         |
 | `GET`                 | `/api/ping?ip=`                   | `tailscale ping`，取前 6 行                   |
 | `GET`/`POST`/`DELETE` | `/api/account`                    | 令牌状态 / 安装 / 清除                            |
-| `GET`                 | `/api/cp/devices`                 | 账户级设备列表                                   |
+| `GET`                 | `/api/cp/devices?routes=1`        | 账户级设备列表（`routes=1` 会逐台补拉路由，代价是 N 个请求）  |
+| `GET`                 | `/api/cp/device?id=`              | 单台设备详情 + `node:*` 属性               |
 | `POST`/`DELETE`       | `/api/cp/device?id=&action=`      | `name`、`tags`、`key`、`routes`、`authorized` |
 | `GET`/`POST`          | `/api/cp/acl`                     | ACL 策略（原文 HuJSON + ETag 条件写）        |
 | `POST`                | `/api/cp/acl/validate`            | 只校验，不写入                              |
+| `POST`                | `/api/cp/acl/preview`             | `/acl/preview`：`?type=user\|ipport` 时哪些规则行命中 |
+| `GET`                 | `/api/cp/users` · `/api/cp/keys` · `/api/cp/webhooks` | 成员、访问密钥、Webhook 端点 |
+| `POST`/`DELETE`       | `/api/cp/keys`                    | 新建（能力 + 有效期）/ 吊销                   |
+| `GET`/`PATCH`         | `/api/cp/settings`                | tailnet 全局设置（PATCH 只改提交的字段）          |
 | `GET`/`POST`          | `/api/cp/dns?sub=`                | `nameservers`、`searchpaths`、`preferences` |
 
 错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
@@ -164,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v   # 51 个测试，无依赖、不联网
+python -m unittest discover -s tests -v   # 63 个测试，无依赖、不联网
 python -m tailnet_panel --demo            # 手工点一点
 ruff check .                              # 可选，配置在 pyproject.toml
 ```
@@ -178,7 +191,7 @@ tailnet_panel/
   config.py        用户配置、原子 0600 写入（有测试）
   errors.py        错误 → {code, hint, status}
   demo.py          演示用合成后端，截图也靠它
-  web/             index.html、styles.css、app.js、favicon.svg
+  web/             index.html + css/（设计 token）+ js/（ES 模块，无构建步骤）
 ```
 
 加一个接口需要三处小改动：`server.py` 加路由、对应后端类加方法、`tests/test_server.py` 加用例。
@@ -186,7 +199,7 @@ tailnet_panel/
 ## 已知限制
 
 - 其它设备只能读不能改：任何**远端**设备的写操作都必须有控制面令牌。
-- 未封装 Auth Key（`/keys`）、Webhook、设备状态（posture）相关接口。
+- 设备 posture 条件只能读（通过 `attributes`），接口本身没有写入口。
 - 没做 Taildrop、文件传输、`tailscale serve/funnel`。
 - 需要支持这些子命令的 `tailscale`（1.30+）。
 - 界面目前只有中文。

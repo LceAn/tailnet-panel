@@ -6,6 +6,7 @@ security guard rails and JSON shapes in one pass. No network access is needed.
 
 import http.client
 import json
+import re
 import threading
 import unittest
 
@@ -62,13 +63,30 @@ class StaticTests(ServerCase):
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(headers["X-Frame-Options"], "DENY")
 
-    def test_css_and_js_are_served(self):
-        status, raw, headers = self.call("GET", "/styles.css")
+    def test_css_and_js_are_served_from_subdirectories(self):
+        status, _, headers = self.call("GET", "/css/tokens.css")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/css; charset=utf-8")
-        status, _, headers = self.call("GET", "/app.js")
+        status, _, headers = self.call("GET", "/js/app.js")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+        # Deep module paths must resolve too; the UI is split across views/.
+        status, _, _ = self.call("GET", "/js/views/policy.js")
+        self.assertEqual(status, 200)
+
+    def test_html_only_references_assets_that_exist(self):
+        """A typo in a stylesheet path is invisible until the page renders
+        unstyled, so assert every referenced local asset actually ships."""
+        status, raw, _ = self.call("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        refs = re.findall(r'(?:href|src)="(?!/|http|\.\/)([^"]+)"', html)
+        self.assertTrue(refs, "index.html should reference assets")
+        for ref in refs:
+            if ref.startswith("data:") or ref == "favicon.ico":
+                continue
+            status, _, _ = self.call("GET", "/" + ref)
+            self.assertEqual(status, 200, "missing asset: " + ref)
 
     def test_favicon_alias(self):
         status, _, headers = self.call("GET", "/favicon.ico")

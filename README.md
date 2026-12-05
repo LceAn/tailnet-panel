@@ -37,11 +37,14 @@ result is a page you keep open, not an app you launch.
 
 ## What you get
 
-| Tab | Needs an API token? | What it does |
+| View | Needs an API token? | What it does |
 | --- | --- | --- |
-| **概览 / Overview** | no | Device table with MagicDNS name, IPv4, OS, direct-vs-DERP path (with relay name), RX/TX, key-expiry badges, click-to-copy IPs, `tailscale ping` latency probe, `tailscale ssh` helper, netcheck panel with DERP latency bars |
-| **本机设置 / This machine** | no | Connect/disconnect, exit node picker, accept subnet routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, hostname, `whois` lookup |
-| **账户管理 / Account** | yes | Rename / tag / disable key expiry / approve routes / delete remote devices, tailnet DNS (MagicDNS, nameservers, search paths), ACL policy editor |
+| **概览 / Overview** | no | Stat row with click-through filters, an 需要处理 list (expiring keys, unapproved routes, pending updates), this machine's status and a netcheck panel |
+| **设备 / Devices** | no | Device table with MagicDNS name, IPv4, OS, direct-vs-DERP path (with relay name), key-expiry badges; click a row for a drawer that edits the control-plane side — tags, key expiry, authorisation, exit node, **per-route subnet approval** — as one diff |
+| **网络 / Network** | yes (DNS writes) | MagicDNS, nameservers and search paths, plus `tailscale netcheck` with DERP latency bars |
+| **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
+| **账户 / Account** | yes | Token setup/rotation, members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks |
+| **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
 
 The UI ships in Chinese; the code, CLI and docs are in English. Adding a locale
 switch is on the roadmap — the strings all live in one file, so it is a small
@@ -96,9 +99,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 
 ## Screenshots
 
-| Account management | Network health |
+The policy editor validates the draft, tells you which rule lines would let a
+given user or `IP:port` through, and only then writes — with an `If-Match` guard:
+
+![Policy editor](docs/screenshots/policy.png)
+
+| Account, keys and tailnet settings | Network and DNS |
 | --- | --- |
-| ![Account](docs/screenshots/account.png) | ![Health](docs/screenshots/health.png) |
+| ![Account](docs/screenshots/account.png) | ![Network](docs/screenshots/network.png) |
 
 | This machine | |
 | --- | --- |
@@ -146,10 +154,11 @@ reason.
    | Scope | Unlocks |
    | --- | --- |
    | `devices:read` | the account device table |
-   | `devices:write` | rename, tags, key expiry, delete |
+   | `devices:write` | rename, tags, key expiry, delete, auth keys |
    | `routes:write` | approving subnet routes / exit nodes |
    | `dns` | MagicDNS, nameservers, search paths |
    | `policy_file` | reading and writing the ACL policy |
+   | `settings` | tailnet-wide toggles and key duration |
 
 3. Paste it into **账户管理**. The panel validates it against
    `/tailnet/-/devices` before saving; a bad token is rejected and discarded.
@@ -185,9 +194,14 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `GET` | `/api/local/whois?ip=` | `tailscale whois` |
 | `GET` | `/api/ping?ip=` | `tailscale ping`, first 6 lines |
 | `GET`/`POST`/`DELETE` | `/api/account` | token status, install, clear |
-| `GET` | `/api/cp/devices` | account-wide device list |
+| `GET` | `/api/cp/devices?routes=1` | account-wide device list (`routes=1` also fetches per-device routes, one request each) |
+| `GET` | `/api/cp/device?id=` | one device plus its `node:*` attributes |
 | `POST`/`DELETE` | `/api/cp/device?id=&action=` | `name`, `tags`, `key`, `routes`, `authorized`; `DELETE` removes |
-| `GET`/`POST` | `/api/cp/acl` | ACL policy text |
+| `GET`/`POST` | `/api/cp/acl` | ACL policy text (HuJSON, ETag-aware) |
+| `POST` | `/api/cp/acl/preview` | `/acl/preview` — which rule lines match `?type=user\|ipport` |
+| `GET` | `/api/cp/users` · `/api/cp/keys` · `/api/cp/webhooks` | tailnet roster, auth keys, webhook endpoints |
+| `POST`/`DELETE` | `/api/cp/keys` | create (capabilities + expiry) · revoke |
+| `GET`/`PATCH` | `/api/cp/settings` | tailnet settings (PATCH applies only the fields you send) |
 | `GET`/`POST` | `/api/cp/dns?sub=` | `nameservers`, `searchpaths`, `preferences` |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
@@ -195,7 +209,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v   # 51 tests, no deps, no network
+python -m unittest discover -s tests -v   # 63 tests, no deps, no network
 python -m tailnet_panel --demo            # manual poking
 ruff check .                              # optional, config in pyproject.toml
 ```
@@ -209,7 +223,7 @@ tailnet_panel/
   config.py        per-user config, atomic 0600 writes (tested)
   errors.py        error -> {code, hint, status} mapping
   demo.py          synthetic backends for --demo and screenshots
-  web/             index.html, styles.css, app.js, favicon.svg
+  web/             index.html + css/ (design tokens) + js/ (ES modules, no build step)
 ```
 
 Adding an endpoint means three small edits: a route in `server.py`, a method on
@@ -219,8 +233,10 @@ the relevant backend class, and a case in `tests/test_server.py`.
 
 * Read-only by design on other machines: anything about a *remote* device needs
   a control-plane token.
-* No auth keys (`/keys`), webhooks, or device posture — those endpoints are not
-  wrapped yet.
+* Device posture conditions are readable (via `attributes`) but not editable:
+  the API exposes no write path for them.
+* `tailscale serve/funnel` and Taildrop have no control-plane or CLI surface that
+  is safe to wrap from a local panel.
 * Taildrop, file transfer and `tailscale serve/funnel` are not exposed.
 * Requires a `tailscale` binary that speaks the documented subcommands (1.30+).
 * The UI is Chinese-only for now.

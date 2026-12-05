@@ -5,10 +5,15 @@ Two reasons this exists:
 * People can try the UI before installing anything (and before trusting it).
 * Screenshots and docs can be produced without leaking real hostnames, users,
   tailnet names or IP addresses.
+
+Both classes mirror the real interfaces (``Tailscale`` and ``ControlPlane``)
+field for field, so the demo path exercises the same request handlers, the same
+JSON shapes and the same front-end code as a real tailnet.
 """
 
 from __future__ import annotations
 
+import hashlib
 import time
 from typing import Any, Dict, List, Optional
 
@@ -107,8 +112,10 @@ class DemoTailscale:
             "hostname": "",
             "running": True,
             "ssh": False,
+            "autoUpdate": True,
             "advertiseExitNode": False,
             "advertiseRoutes": [],
+            "advertiseTags": [],
         }
 
     # interface parity -------------------------------------------------------
@@ -137,16 +144,22 @@ class DemoTailscale:
         return {"ok": True, "fields": dict(DEMO_FACTS), "derp": [dict(d) for d in DEMO_DERP]}
 
     def prefs(self) -> Dict[str, Any]:
-        return dict(self._prefs)
+        return {k: (list(v) if isinstance(v, list) else v) for k, v in self._prefs.items()}
 
     def set_prefs(self, patch: Dict[str, Any]) -> Dict[str, Any]:
-        for key in ("acceptRoutes", "acceptDNS", "shieldsUp", "exitNodeAllowLAN", "ssh"):
+        for key in ("acceptRoutes", "acceptDNS", "shieldsUp", "exitNodeAllowLAN", "ssh",
+                    "autoUpdate", "advertiseExitNode"):
             if key in patch:
                 self._prefs[key] = bool(patch[key])
         if "exitNode" in patch:
             self._prefs["exitNode"] = str(patch["exitNode"] or "").strip()
         if "hostname" in patch:
             self._prefs["hostname"] = str(patch["hostname"]).strip()
+        if "advertiseRoutes" in patch:
+            routes = patch["advertiseRoutes"] or []
+            if isinstance(routes, str):
+                routes = [r for r in routes.replace(" ", "").split(",") if r]
+            self._prefs["advertiseRoutes"] = [str(r).strip() for r in routes if str(r).strip()]
         return self.prefs()
 
     def conn(self, action: str) -> Dict[str, Any]:
@@ -164,9 +177,9 @@ class DemoTailscale:
 
     def ping(self, ip: str) -> Dict[str, Any]:
         return {"ok": True, "lines": [
-            "pong from %s (%s) via DERP(hkg) in 12ms" % ("studio-mac", ip),
-            "pong from %s (%s) via DERP(hkg) in 11ms" % ("studio-mac", ip),
-            "pong from %s (%s) via DERP(hkg) in 13ms" % ("studio-mac", ip),
+            "pong from studio-mac (%s) via DERP(hkg) in 12ms" % ip,
+            "pong from studio-mac (%s) via DERP(hkg) in 11ms" % ip,
+            "pong from studio-mac (%s) via DERP(hkg) in 13ms" % ip,
         ]}
 
     def doctor(self) -> Dict[str, Any]:
@@ -181,33 +194,78 @@ DEMO_DEVICES = [
      "keyExpiryDisabled": False, "expires": _future(240), "authorized": True,
      "lastSeen": _ago(minutes=1), "created": _ago(hours=9000),
      "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
-     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False},
+     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False,
+     "connectedToControl": True, "updateAvailable": False},
     {"id": "demo-2", "name": "edge-router." + DEMO_TAILNET, "hostname": "edge-router",
      "os": "linux", "ipv4": "100.101.1.12", "ipv6": "fd7a:115c:a1e0::2",
      "tags": ["tag:router"], "keyExpiryDisabled": True, "expires": "",
      "authorized": True, "lastSeen": _ago(minutes=2), "created": _ago(hours=14000),
      "clientVersion": "1.86.2", "advertisedRoutes": ["192.168.50.0/24", "0.0.0.0/0"],
-     "enabledRoutes": ["192.168.50.0/24"], "isExitNode": True, "user": DEMO_USER,
-     "blocksIncoming": False},
+     "enabledRoutes": ["192.168.50.0/24", "0.0.0.0/0"], "isExitNode": True,
+     "user": DEMO_USER, "blocksIncoming": False, "connectedToControl": True,
+     "updateAvailable": False},
     {"id": "demo-3", "name": "lab-nuc." + DEMO_TAILNET, "hostname": "lab-nuc",
      "os": "linux", "ipv4": "100.101.1.13", "ipv6": "",
      "tags": ["tag:lab", "tag:prod"], "keyExpiryDisabled": False, "expires": _future(4),
      "authorized": True, "lastSeen": _ago(minutes=3), "created": _ago(hours=2000),
-     "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
-     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": True},
+     "clientVersion": "1.86.2", "advertisedRoutes": ["10.20.0.0/16", "10.30.0.0/16"],
+     "enabledRoutes": ["10.20.0.0/16"], "isExitNode": False, "user": DEMO_USER,
+     "blocksIncoming": True, "connectedToControl": True, "updateAvailable": False},
     {"id": "demo-4", "name": "build-runner." + DEMO_TAILNET, "hostname": "build-runner",
      "os": "linux", "ipv4": "100.101.1.14", "ipv6": "", "tags": ["tag:ci"],
      "keyExpiryDisabled": False, "expires": _future(88), "authorized": True,
      "lastSeen": _ago(minutes=4), "created": _ago(hours=1500),
      "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
-     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False},
+     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False,
+     "connectedToControl": True, "updateAvailable": True},
     {"id": "demo-5", "name": "old-laptop." + DEMO_TAILNET, "hostname": "old-laptop",
      "os": "windows", "ipv4": "100.101.1.18", "ipv6": "", "tags": [],
      "keyExpiryDisabled": False, "expires": _future(-3), "authorized": True,
      "lastSeen": _ago(minutes=52), "created": _ago(hours=6000),
      "clientVersion": "1.74.0", "advertisedRoutes": [], "enabledRoutes": [],
-     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False},
+     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False,
+     "connectedToControl": True, "updateAvailable": True},
+    {"id": "demo-6", "name": "pixel-8." + DEMO_TAILNET, "hostname": "pixel-8",
+     "os": "android", "ipv4": "100.101.1.15", "ipv6": "", "tags": [],
+     "keyExpiryDisabled": False, "expires": _future(19), "authorized": True,
+     "lastSeen": _ago(minutes=8), "created": _ago(hours=3000),
+     "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
+     "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False,
+     "connectedToControl": True, "updateAvailable": False},
+    {"id": "demo-7", "name": "vps-tokyo." + DEMO_TAILNET, "hostname": "vps-tokyo",
+     "os": "linux", "ipv4": "100.101.1.17", "ipv6": "fd7a:115c:a1e0::7",
+     "tags": ["tag:server"], "keyExpiryDisabled": True, "expires": "",
+     "authorized": True, "lastSeen": _ago(minutes=1), "created": _ago(hours=11000),
+     "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
+     "isExitNode": True, "user": DEMO_USER, "blocksIncoming": False,
+     "connectedToControl": True, "updateAvailable": False},
 ]
+
+DEMO_USERS = [
+    {"id": "demo-user-1", "displayName": "温茶", "loginName": "owner@example.com",
+     "avatar": "", "role": "admin", "type": "member", "status": "active",
+     "created": _ago(hours=20000), "lastSeen": _ago(minutes=4)},
+    {"id": "demo-user-2", "displayName": "运维小组", "loginName": "ops@example.com",
+     "avatar": "", "role": "member", "type": "member", "status": "active",
+     "created": _ago(hours=9000), "lastSeen": _ago(hours=3)},
+    {"id": "demo-user-3", "displayName": "CI 机器人", "loginName": "ci@example.com",
+     "avatar": "", "role": "member", "type": "member", "status": "idle",
+     "created": _ago(hours=6000), "lastSeen": _ago(hours=30)},
+]
+
+DEMO_SETTINGS = {
+    "aclsExternallyManagedOn": False,
+    "devicesApprovalOn": False,
+    "devicesAutoUpdatesOn": True,
+    "devicesKeyDurationDays": 180,
+    "usersApprovalOn": False,
+    "usersRoleAllowedToJoinExternalTailnets": "admin",
+    "networkFlowLoggingOn": False,
+    "postureIdentityCollectionOn": False,
+    "httpsEnabled": True,
+    "regionalRoutingOn": False,
+    "routeSelection": "active-passive-failover",
+}
 
 DEMO_DNS = {
     "nameservers": ["1.1.1.1", "8.8.8.8"],
@@ -217,16 +275,30 @@ DEMO_DNS = {
 
 DEMO_ACL = """// Demo policy — edits are accepted but discarded when the demo exits.
 {
-  "acls": [
-    {"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},
-    {"action": "accept", "src": ["tag:ci"], "dst": ["tag:lab:22"]}
-  ],
-  "tagOwners": {
-    "tag:router": ["autogroup:admin"],
-    "tag:lab": ["autogroup:admin"],
-    "tag:prod": ["autogroup:admin"],
-    "tag:ci": ["autogroup:admin"]
-  }
+\t// Who may reach what. Rules are evaluated top to bottom.
+\t"acls": [
+\t\t{"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},
+\t\t{"action": "accept", "src": ["tag:ci"], "dst": ["tag:lab:22", "tag:lab:443"]},
+\t\t{"action": "accept", "src": ["group:admin"], "dst": ["tag:router:22"]}
+\t],
+
+\t// Only named people may reach the database subnet.
+\t"groups": {
+\t\t"group:admin": ["owner@example.com", "ops@example.com"]
+\t},
+
+\t"tagOwners": {
+\t\t"tag:router": ["autogroup:admin"],
+\t\t"tag:lab": ["autogroup:admin"],
+\t\t"tag:prod": ["group:admin"],
+\t\t"tag:ci": ["autogroup:admin"],
+\t\t"tag:server": ["autogroup:admin"]
+\t},
+
+\t"hosts": {
+\t\t"db": "100.101.1.13",
+\t\t"nas": "192.168.50.10"
+\t}
 }
 """
 
@@ -242,6 +314,17 @@ class DemoControlPlane:
                      for k, v in DEMO_DNS.items()}
         self._acl = DEMO_ACL
         self._configured = True
+        self._keys: List[Dict[str, Any]] = [
+            {"id": "demo-key-1", "description": "ci runner enrolment",
+             "keyType": "auth", "created": _ago(hours=70), "expires": _future(20),
+             "expirySeconds": 7776000, "scopes": [], "userId": "demo-user-3",
+             "revoked": False},
+            {"id": "demo-key-2", "description": "read only audit",
+             "keyType": "api", "created": _ago(hours=200), "expires": _future(70),
+             "expirySeconds": 7776000, "scopes": ["devices:read"], "userId": "demo-user-1",
+             "revoked": False},
+        ]
+        self._key_seq = 0
 
     # credentials ------------------------------------------------------------
     def configured(self) -> bool:
@@ -263,10 +346,18 @@ class DemoControlPlane:
         self._configured = False
 
     # devices ----------------------------------------------------------------
-    def devices(self) -> Dict[str, Any]:
+    def devices(self, with_routes: bool = False) -> Dict[str, Any]:
         if not self._configured:
             raise ControlPlaneError("未配置 API Key", code="no_token", status=401)
-        rows: List[Dict[str, Any]] = [dict(d) for d in self._devices]
+        rows: List[Dict[str, Any]] = []
+        for item in self._devices:
+            row = dict(item)
+            if with_routes:
+                advertised = list(row.get("advertisedRoutes") or [])
+                enabled = list(row.get("enabledRoutes") or [])
+                row["pendingRoutes"] = [r for r in advertised
+                                        if r not in enabled and r not in ("0.0.0.0/0", "::/0")]
+            rows.append(row)
         rows.sort(key=lambda d: (d.get("hostname") or d.get("name") or "").lower())
         return {"devices": rows, "count": len(rows)}
 
@@ -275,6 +366,29 @@ class DemoControlPlane:
             if row["id"] == device_id:
                 return row
         raise ControlPlaneError("设备不存在：%s" % device_id, code="not_found", status=404)
+
+    def device_detail(self, device_id: str) -> Dict[str, Any]:
+        row = self._find(device_id)
+        advertised = list(row.get("advertisedRoutes") or [])
+        enabled = list(row.get("enabledRoutes") or [])
+        out = dict(row)
+        out.update({
+            "nodeId": "node-" + device_id,
+            "pendingRoutes": [r for r in advertised if r not in enabled],
+            "machineKey": "mkey:" + hashlib.sha256(device_id.encode()).hexdigest(),
+            "nodeKey": "nodekey:" + hashlib.sha256(device_id[::-1].encode()).hexdigest(),
+            "tailnetLockError": "",
+            "attributes": {
+                "node:os": row.get("os", ""),
+                "node:osVersion": "10.0.19045" if row.get("os") == "windows" else "6.8.0",
+                "node:tsVersion": (row.get("clientVersion") or "").split("-")[0],
+                "node:tsReleaseTrack": "stable",
+                "node:tsAutoUpdate": False,
+                "node:tsStateEncrypted": True,
+            },
+        })
+        out.pop("isExternal", None)
+        return out
 
     def device_action(self, device_id: str, action: str,
                       body: Optional[Dict[str, Any]] = None) -> Any:
@@ -288,9 +402,15 @@ class DemoControlPlane:
             row["keyExpiryDisabled"] = bool(body.get("keyExpiryDisabled"))
             if row["keyExpiryDisabled"]:
                 row["expires"] = ""
+            else:
+                row["expires"] = _future(180)
         elif action == "routes":
-            row["enabledRoutes"] = [str(r) for r in (body.get("routes") or [])]
-            row["isExitNode"] = bool(body.get("setExitNode"))
+            routes = [str(r) for r in (body.get("routes") or [])]
+            exit_node = bool(body.get("setExitNode"))
+            if exit_node and "0.0.0.0/0" not in routes:
+                routes.append("0.0.0.0/0")
+            row["enabledRoutes"] = routes
+            row["isExitNode"] = exit_node
         elif action == "authorized":
             row["authorized"] = bool(body.get("authorized"))
         else:
@@ -298,12 +418,78 @@ class DemoControlPlane:
         return {"ok": True}
 
     def device_delete(self, device_id: str) -> Any:
+        self._find(device_id)
         self._devices = [d for d in self._devices if d["id"] != device_id]
         return {"ok": True}
 
+    # users / keys / settings ------------------------------------------------
+    def users(self) -> Dict[str, Any]:
+        return {"users": [dict(u) for u in DEMO_USERS], "count": len(DEMO_USERS)}
+
+    def keys(self) -> Dict[str, Any]:
+        rows = sorted((dict(k) for k in self._keys),
+                      key=lambda k: k.get("created") or "", reverse=True)
+        return {"keys": rows, "count": len(rows)}
+
+    def key_create(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        expiry = int(body.get("expirySeconds") or 7776000)
+        if expiry not in (3600, 86400, 604800, 7776000):
+            raise ControlPlaneError("有效期只能是 1 小时 / 1 天 / 7 天 / 90 天",
+                                    code="bad_request", status=400)
+        self._key_seq += 1
+        key_id = "demo-key-new-%d" % self._key_seq
+        tags = [str(t) for t in (body.get("tags") or [])]
+        for tag in tags:
+            if not tag.startswith("tag:"):
+                raise ControlPlaneError("标签必须以 tag: 开头", code="bad_request", status=400)
+        self._keys.insert(0, {
+            "id": key_id,
+            "description": str(body.get("description") or "未命名密钥")[:50],
+            "keyType": "auth", "created": _ago(minutes=0),
+            "expires": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                     time.gmtime(time.time() + expiry)),
+            "expirySeconds": expiry, "scopes": [], "userId": "demo-user-1",
+            "revoked": False,
+        })
+        return {"ok": True, "id": key_id,
+                "key": "tskey-auth-%s-DEMO000000000000000000000000000000" % key_id,
+                "expires": self._keys[0]["expires"]}
+
+    def key_delete(self, key_id: str) -> Any:
+        if not any(k["id"] == key_id for k in self._keys):
+            raise ControlPlaneError("密钥不存在", code="not_found", status=404)
+        self._keys = [k for k in self._keys if k["id"] != key_id]
+        return {"ok": True}
+
+    def settings(self) -> Dict[str, Any]:
+        return dict(DEMO_SETTINGS)
+
+    def settings_update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        for key, value in (patch or {}).items():
+            if key not in ("devicesApprovalOn", "devicesAutoUpdatesOn",
+                           "devicesKeyDurationDays", "httpsEnabled",
+                           "networkFlowLoggingOn", "postureIdentityCollectionOn",
+                           "usersApprovalOn"):
+                continue
+            if key == "devicesKeyDurationDays":
+                days = int(value)
+                if not 1 <= days <= 180:
+                    raise ControlPlaneError("密钥有效期只能是 1–180 天",
+                                            code="bad_request", status=400)
+                DEMO_SETTINGS[key] = days
+            else:
+                DEMO_SETTINGS[key] = bool(value)
+        return self.settings()
+
+    def webhooks(self) -> Dict[str, Any]:
+        return {"webhooks": [
+            {"id": "demo-wh-1", "provider": "slack",
+             "endpoint": "https://hooks.example.com/services/T000/B000",
+             "subscribedProperties": ["node.created", "node.deleted"]},
+        ]}
+
     # acl / dns --------------------------------------------------------------
     def _etag(self) -> str:
-        import hashlib
         return '"%s"' % hashlib.sha256(self._acl.encode("utf-8")).hexdigest()[:16]
 
     def acl_get(self) -> Any:
@@ -313,9 +499,31 @@ class DemoControlPlane:
         if not text.strip():
             raise ControlPlaneError("策略内容为空", code="bad_request", status=400)
         if text.count("{") != text.count("}"):
-            raise ControlPlaneError("策略括号不配对", code="invalid_policy", status=400,
+            raise ControlPlaneError("策略第 %d 行附近括号不配对" % _bracket_line(text),
+                                    code="invalid_policy", status=400,
                                     hint="策略没有通过校验，未写入任何东西。")
         return {"ok": True}
+
+    def acl_preview(self, text: str, kind: str = "user", target: str = "") -> Dict[str, Any]:
+        self.acl_validate(text)
+        if kind not in ("user", "ipport"):
+            raise ControlPlaneError("type 只能是 user 或 ipport", code="bad_request", status=400)
+        if not str(target).strip():
+            raise ControlPlaneError("缺少预览目标", code="bad_request", status=400)
+        matches = []
+        for index, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped.startswith("{") or '"action"' not in stripped:
+                continue
+            if '"accept"' not in stripped:
+                continue
+            ports = ["*:*"]
+            if "tag:lab:22" in stripped:
+                ports = ["tag:lab:22", "tag:lab:443"]
+            matches.append({"users": ["autogroup:member"], "ports": ports,
+                            "lineNumber": index, "postures": []})
+        return {"ok": True, "matches": matches, "type": kind,
+                "previewFor": str(target), "allowed": bool(matches)}
 
     def acl_put(self, text: str, etag: str = "") -> Any:
         self.acl_validate(text)
@@ -343,3 +551,12 @@ class DemoControlPlane:
         else:
             raise ControlPlaneError("未知 DNS 项：%s" % sub, code="bad_request", status=400)
         return {"ok": True}
+
+
+def _bracket_line(text: str) -> int:
+    depth = 0
+    for index, line in enumerate(text.splitlines(), start=1):
+        depth += line.count("{") - line.count("}")
+        if depth < 0:
+            return index
+    return max(1, len(text.splitlines()))

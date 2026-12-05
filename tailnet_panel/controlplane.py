@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from .config import config_path, load_config, masked, save_config
@@ -173,7 +176,15 @@ class ControlPlane:
         return len(payload.get("devices") or [])
 
     # ---------------------------------------------------------------- devices
-    def devices(self) -> Dict[str, Any]:
+    def devices(self, with_routes: bool = False) -> Dict[str, Any]:
+        """List devices, optionally with per-device route state.
+
+        The list endpoint stopped returning ``advertisedRoutes`` /
+        ``enabledRoutes`` / ``isExitNode``, so anything that needs to know
+        whether a subnet router is *approved* has to ask each device. That is
+        one extra request per device, hence the opt-in flag and the small
+        thread pool.
+        """
         payload = self.request("GET", "/tailnet/-/devices")
         out: List[Dict[str, Any]] = []
         for item in payload.get("devices") or []:
@@ -197,9 +208,36 @@ class ControlPlane:
                 "isExitNode": bool(item.get("isExitNode")),
                 "user": item.get("user") or "",
                 "blocksIncoming": bool(item.get("blocksIncomingConnections")),
+                "updateAvailable": bool(item.get("updateAvailable")),
+                "connectedToControl": bool(item.get("connectedToControl", True)),
+                "advertisedRoutes": [],
+                "enabledRoutes": [],
+                "isExitNode": False,
             })
+        if with_routes and out:
+            self._attach_routes(out)
         out.sort(key=lambda d: (d["hostname"] or d["name"]).lower())
         return {"devices": out, "count": len(out)}
+
+    def _attach_routes(self, devices: List[Dict[str, Any]]) -> None:
+        """Fill in route state for every device, tolerating individual failures."""
+        def fetch(device: Dict[str, Any]) -> None:
+            if not device.get("id"):
+                return
+            try:
+                routes = self.request("GET", "/device/%s/routes" % device["id"])
+            except ControlPlaneError:
+                return
+            advertised = [r for r in (routes.get("advertisedRoutes") or []) if r]
+            enabled = [r for r in (routes.get("enabledRoutes") or []) if r]
+            device["advertisedRoutes"] = advertised
+            device["enabledRoutes"] = enabled
+            device["isExitNode"] = any(r in ("0.0.0.0/0", "::/0") for r in enabled)
+            device["pendingRoutes"] = [r for r in advertised
+                                       if r not in enabled and r not in ("0.0.0.0/0", "::/0")]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(fetch, devices))
 
     def device_action(self, device_id: str, action: str,
                       body: Optional[Dict[str, Any]] = None) -> Any:
@@ -238,6 +276,186 @@ class ControlPlane:
 
     def device_delete(self, device_id: str) -> Any:
         return self.request("DELETE", "/device/%s" % device_id)
+
+    def device_detail(self, device_id: str) -> Dict[str, Any]:
+        """One device, with the route and node-attribute views merged in.
+
+        The detail endpoint carries the keys and TSN metadata; the two
+        sub-resources add what the UI actually shows (approved routes, the
+        client build, whether this node is a subnet router at all).
+        """
+        info = self.request("GET", "/device/%s" % device_id)
+        routes: Dict[str, Any] = {}
+        try:
+            routes = self.request("GET", "/device/%s/routes" % device_id)
+        except ControlPlaneError:
+            pass
+        attrs: Dict[str, Any] = {}
+        try:
+            attrs = self.request("GET", "/device/%s/attributes" % device_id)
+        except ControlPlaneError:
+            pass
+
+        advertised = [r for r in (routes.get("advertisedRoutes") or []) if r]
+        enabled = [r for r in (routes.get("enabledRoutes") or []) if r]
+        addresses = info.get("addresses") or []
+        return {
+            "id": info.get("id") or device_id,
+            "nodeId": info.get("nodeId") or "",
+            "name": (info.get("name") or "").rstrip("."),
+            "hostname": info.get("hostname") or "",
+            "os": info.get("os") or "",
+            "user": info.get("user") or "",
+            "clientVersion": info.get("clientVersion") or "",
+            "updateAvailable": bool(info.get("updateAvailable")),
+            "created": info.get("created") or "",
+            "lastSeen": info.get("lastSeen") or "",
+            "expires": info.get("expires") or "",
+            "keyExpiryDisabled": bool(info.get("keyExpiryDisabled")),
+            "authorized": bool(info.get("authorized", True)),
+            "isExternal": bool(info.get("isExternal")),
+            "connectedToControl": bool(info.get("connectedToControl", True)),
+            "blocksIncoming": bool(info.get("blocksIncomingConnections")),
+            "tailnetLockError": info.get("tailnetLockError") or "",
+            "ipv4": next((a for a in addresses if ":" not in a), ""),
+            "ipv6": next((a for a in addresses if ":" in a), ""),
+            "machineKey": info.get("machineKey") or "",
+            "nodeKey": info.get("nodeKey") or "",
+            "advertisedRoutes": advertised,
+            "enabledRoutes": enabled,
+            "pendingRoutes": [r for r in advertised if r not in enabled],
+            "isExitNode": any(r in ("0.0.0.0/0", "::/0") for r in enabled),
+            "attributes": (attrs.get("attributes") or {}) if isinstance(attrs, dict) else {},
+        }
+
+    # ------------------------------------------------------------ users & keys
+    def users(self) -> Dict[str, Any]:
+        payload = self.request("GET", "/tailnet/-/users?type=all")
+        out = []
+        for item in payload.get("users") or []:
+            out.append({
+                "id": item.get("id") or "",
+                "displayName": item.get("displayName") or "",
+                "loginName": item.get("loginName") or "",
+                "avatar": item.get("profilePicUrl") or "",
+                "role": item.get("role") or "member",
+                "type": item.get("type") or "",
+                "status": item.get("status") or "",
+                "created": item.get("created") or "",
+                "lastSeen": item.get("lastSeen") or "",
+            })
+        out.sort(key=lambda u: u["loginName"])
+        return {"users": out, "count": len(out)}
+
+    #: Descriptions reject punctuation upstream, so keep it boring.
+    KEY_DESC_RE = re.compile(r"[^A-Za-z0-9 ._-]+")
+    #: Upstream only accepts a fixed set of lifetimes.
+    KEY_EXPIRY = (3600, 86400, 604800, 7776000)
+
+    def keys(self) -> Dict[str, Any]:
+        payload = self.request("GET", "/tailnet/-/keys?all=true")
+        out = []
+        for item in payload.get("keys") or []:
+            out.append({
+                "id": item.get("id") or "",
+                "description": item.get("description") or "",
+                "keyType": item.get("keyType") or "auth",
+                "created": item.get("created") or "",
+                "expires": item.get("expires") or "",
+                "expirySeconds": item.get("expirySeconds") or 0,
+                "scopes": item.get("scopes") or [],
+                "userId": item.get("userId") or "",
+                "revoked": bool(item.get("revoked")),
+            })
+        out.sort(key=lambda k: k["created"], reverse=True)
+        return {"keys": out, "count": len(out)}
+
+    def key_create(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Mint a new auth key.
+
+        Returns the key material once — the API never shows it again, so the UI
+        has to offer a copy button right away.
+        """
+        tags = [str(t).strip() for t in (body.get("tags") or []) if str(t).strip()]
+        for tag in tags:
+            if not tag.startswith("tag:"):
+                raise ControlPlaneError("标签必须以 tag: 开头", code="bad_request", status=400)
+        try:
+            expiry = int(body.get("expirySeconds") or 7776000)
+        except (TypeError, ValueError):
+            raise ControlPlaneError("有效期不合法", code="bad_request", status=400)
+        if expiry not in self.KEY_EXPIRY:
+            raise ControlPlaneError("有效期只能是 1 小时 / 1 天 / 7 天 / 90 天",
+                                    code="bad_request", status=400)
+        description = self.KEY_DESC_RE.sub(" ", str(body.get("description") or "")).strip()[:50]
+
+        payload = {
+            "capabilities": {
+                "devices": {
+                    "create": {
+                        "reusable": bool(body.get("reusable")),
+                        "ephemeral": bool(body.get("ephemeral")),
+                        "preauthorized": bool(body.get("preauthorized")),
+                        "tags": tags,
+                    }
+                }
+            },
+            "expirySeconds": expiry,
+        }
+        if description:
+            payload["description"] = description
+        created = self.request("POST", "/tailnet/-/keys", payload)
+        return {"ok": True, "key": created.get("key") or "",
+                "id": created.get("id") or "", "expires": created.get("expires") or ""}
+
+    def key_delete(self, key_id: str) -> Any:
+        if not key_id:
+            raise ControlPlaneError("缺少密钥 id", code="bad_request", status=400)
+        return {"ok": True, "result": self.request("DELETE", "/tailnet/-/keys/%s" % key_id)}
+
+    # ------------------------------------------------------- tailnet settings
+    #: Only these are safe to flip from here. Everything else (external ACL
+    #: management, route selection) has consequences the UI cannot explain.
+    SETTINGS_WRITABLE = (
+        "devicesApprovalOn",
+        "devicesAutoUpdatesOn",
+        "devicesKeyDurationDays",
+        "httpsEnabled",
+        "networkFlowLoggingOn",
+        "postureIdentityCollectionOn",
+        "usersApprovalOn",
+    )
+
+    def settings(self) -> Dict[str, Any]:
+        return self.request("GET", "/tailnet/-/settings")
+
+    def settings_update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """Partial update. The endpoint only answers to PATCH, and rejects
+        anything it does not recognise, so filter aggressively first."""
+        clean: Dict[str, Any] = {}
+        for key, value in (patch or {}).items():
+            if key not in self.SETTINGS_WRITABLE:
+                continue
+            if key == "devicesKeyDurationDays":
+                try:
+                    days = int(value)
+                except (TypeError, ValueError):
+                    raise ControlPlaneError("密钥有效期必须是 1–180 之间的整数",
+                                            code="bad_request", status=400)
+                if not 1 <= days <= 180:
+                    raise ControlPlaneError("密钥有效期只能是 1–180 天",
+                                            code="bad_request", status=400)
+                clean[key] = days
+            else:
+                clean[key] = bool(value)
+        if not clean:
+            raise ControlPlaneError("没有可更新的设置项", code="bad_request", status=400)
+        self.request("PATCH", "/tailnet/-/settings", clean)
+        return self.settings()
+
+    def webhooks(self) -> Dict[str, Any]:
+        payload = self.request("GET", "/tailnet/-/webhooks")
+        return {"webhooks": payload.get("webhooks") or []}
 
     # -------------------------------------------------------------------- acl
     #: The policy file is HuJSON (JSON with comments). Ask for it verbatim so
@@ -291,6 +509,39 @@ class ControlPlane:
                                      content_type=self.ACL_ACCEPT,
                                      want_headers=True)
         return {"ok": True, "etag": resp.get("etag", ""), "result": payload}
+
+    PREVIEW_KINDS = ("user", "ipport")
+
+    def acl_preview(self, text: str, kind: str = "user", target: str = "") -> Dict[str, Any]:
+        """Ask the control plane which rules would match a given source.
+
+        This is the one API that makes a policy editor honest: the draft policy
+        goes up as the body (nothing is written) and the answer names the rule
+        *lines* that allow the traffic, so the UI can jump to them.
+        """
+        if not text.strip():
+            raise ControlPlaneError("策略内容为空", code="bad_request", status=400)
+        if kind not in self.PREVIEW_KINDS:
+            raise ControlPlaneError("type 只能是 user 或 ipport", code="bad_request", status=400)
+        target = (target or "").strip()
+        if not target:
+            raise ControlPlaneError(
+                "user 模式填登录邮箱；ipport 模式填 100.x.y.z:端口",
+                code="bad_request", status=400)
+
+        query = urllib.parse.urlencode({"type": kind, "previewFor": target})
+        payload = self.request("POST", "/tailnet/-/acl/preview?" + query, text,
+                               content_type=self.ACL_ACCEPT)
+        matches = []
+        for item in payload.get("matches") or []:
+            matches.append({
+                "users": item.get("users") or [],
+                "ports": item.get("ports") or [],
+                "lineNumber": item.get("lineNumber") or 0,
+                "postures": item.get("postures") or [],
+            })
+        return {"ok": True, "matches": matches, "type": kind, "previewFor": target,
+                "allowed": bool(matches)}
 
     # -------------------------------------------------------------------- dns
     def dns_get(self) -> Dict[str, Any]:

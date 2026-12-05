@@ -4,6 +4,56 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-12-06
+
+Closes the feature gaps against the control-plane API and rebuilds the UI as a
+design-system front end, because the panel is meant to be maintained rather than
+demoed once.
+
+### Added
+
+* **Policy editor you can actually work in.** Syntax-highlighted HuJSON with a
+  line-number gutter, soft-wrap toggle, Tab indent and `Ctrl/⌘+S`; 校验 runs the
+  draft through `/acl/validate` without writing; 模拟 asks `/acl/preview` which
+  rule lines would let a given user or `IP:port` through and jumps to them; 结构
+  parses `groups` / `tagOwners` / `hosts` / `acls` into a readable outline; 片段
+  inserts common rule snippets at the caret. Saves still carry `If-Match`, and a
+  `412` reloads instead of overwriting.
+* **Auth keys** — list, create (one-time reveal with copy, expiry presets,
+  capability preview) and revoke.
+* **Tailnet settings** — approval toggles, auto-updates, HTTPS certificates, flow
+  logs, posture collection and key duration, written with `PATCH /tailnet/-/settings`.
+* **Members and webhooks** — read-only tailnet roster with roles/status, and the
+  webhook endpoints with their event subscriptions.
+* **Device drawer** — one panel for addresses, ping, `tailscale ssh`, connection
+  facts, tags, key expiry, authorisation, exit-node approval, per-route subnet
+  approval and device deletion, applied as a single diff.
+* **Command palette** (`Ctrl/⌘+K`), light/dark/auto theme, deep links to a device
+  (`#/devices/dev=<id-or-ip>`).
+* Responsive layout down to phone width.
+
+### Changed
+
+* **Front end rebuilt as ES modules over design tokens** (`css/tokens.css` +
+  components/views, `js/views/*`), with a single API layer that adds the write
+  header, and cached, de-duplicated loaders. No build step, no dependencies.
+* Route state is now read per device (`GET /device/{id}/routes`). The list
+  endpoint stopped returning `advertisedRoutes` / `enabledRoutes` / `isExitNode`,
+  which is why route approvals used to show up empty.
+* 网络 replaces the old 体检 tab and owns DNS; the netcheck panel is shared with
+  概览.
+
+### Fixed
+
+* An empty drawer (560 px, `display: flex`) stayed in the layout and covered the
+  right half of every page. `[hidden]` now wins globally.
+* DERP latency bars were invisible: the track and fill were `<span>`s, so
+  `height` and percentage `width` were ignored.
+* Editor line numbers drifted out of alignment with the code, and wrapped lines
+  lost their numbering.
+* `#/devices/dev=<ipv4>` deep links did not parse because IPv4 dots were not
+  allowed by the route pattern.
+
 ## [1.1.0] — 2026-12-06
 
 Fixes the two things that made the account tab feel half-finished once a real
@@ -79,5 +129,6 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.2.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.2.0
 [1.1.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.1.0
 [1.0.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.0.0

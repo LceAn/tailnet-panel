@@ -8,5 +8,5 @@ official control-plane API.
 Public entry point: :func:`tailnet_panel.cli.main`.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = ["__version__"]
