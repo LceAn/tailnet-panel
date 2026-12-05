@@ -53,6 +53,14 @@ demoed once.
   lost their numbering.
 * `#/devices/dev=<ipv4>` deep links did not parse because IPv4 dots were not
   allowed by the route pattern.
+* The 结构 outline rejected Tailscale's own policy file: HuJSON allows trailing
+  commas and the parser only stripped comments. A 96-line real policy reported
+  `Expected double-quoted property name` and the outline came up empty. The
+  parser now lives in `js/hujson.js` with its own tests.
+* Opening 访问策略 scrolled the page ~1400 px down, because focusing the textarea
+  pulled the (unbounded) editor into view; the same growth pushed the rail out of
+  reach. Focusing no longer scrolls, and the editor card caps at the fold so long
+  files scroll their own text.
 
 ## [1.1.0] — 2026-12-06
 

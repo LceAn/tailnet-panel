@@ -3,6 +3,7 @@
    exact rule lines that would let a given user or IP through. */
 
 import { S, hasToken } from "../state.js";
+import { parseHujson } from "../hujson.js";
 import { loadAcl, loadUsers, loadDevices } from "../data.js";
 import { post } from "../api.js";
 import { esc, icon, toast, confirmDialog } from "../ui.js";
@@ -59,9 +60,10 @@ export async function render(root) {
   bindEditor();
   bindTabs();
   bindActions();
+  renderSnippets();
   renderSummary();
   updateBar();
-  state.ta.focus();
+  state.ta.focus({ preventScroll: true });  /* never yank the page */
   state.ta.setSelectionRange(0, 0);
 
   // A wrapped line takes more than one visual row, so the gutter has to be
@@ -342,7 +344,7 @@ function jumpToLine(lineNo) {
   for (let i = 0; i < lineNo - 1 && i < parts.length; i += 1) offset += parts[i].length + 1;
   const row = state.hl.children[lineNo - 1];
   const top = row ? row.offsetTop : (lineNo - 1) * lineHeightPx();
-  state.ta.focus();
+  state.ta.focus({ preventScroll: true });  /* never yank the page */
   state.ta.setSelectionRange(offset, offset + (parts[lineNo - 1] || "").length);
   state.ta.scrollTop = Math.max(0, top - state.ta.clientHeight / 3);
   setHits([lineNo]);
@@ -616,36 +618,6 @@ async function runPreview() {
 }
 
 /* ------------------------------------------------------------------ summary */
-export function stripComments(text) {
-  let out = "";
-  let index = 0;
-  let inString = false;
-  while (index < text.length) {
-    const ch = text[index];
-    if (inString) {
-      out += ch;
-      if (ch === "\\") { out += text[index + 1] || ""; index += 2; continue; }
-      if (ch === '"') inString = false;
-      index += 1;
-      continue;
-    }
-    if (ch === '"') { inString = true; out += ch; index += 1; continue; }
-    if (ch === "/" && text[index + 1] === "/") {
-      const end = text.indexOf("\n", index);
-      index = end === -1 ? text.length : end;
-      continue;
-    }
-    if (ch === "/" && text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2);
-      index = end === -1 ? text.length : end + 2;
-      continue;
-    }
-    out += ch;
-    index += 1;
-  }
-  return out;
-}
-
 function ruleLines(text) {
   return text.split("\n")
     .map((line, index) => (/"action"\s*:/.test(line) ? index + 1 : 0))
@@ -658,10 +630,10 @@ function renderSummary() {
   if (!out) return;
   let parsed;
   try {
-    parsed = JSON.parse(stripComments(state.ta.value));
+    parsed = parseHujson(state.ta.value);
   } catch (err) {
     out.innerHTML = `<div class="result-line bad">${icon("alert", 14)}
-      <span class="grow">解析失败：${esc(err.message)}（注释可以保留，但 JSON 部分必须合法）</span></div>`;
+      <span class="grow">解析失败：${esc(err.message)}（注释和尾逗号都允许，其余 JSON 部分必须合法）</span></div>`;
     return;
   }
 
@@ -759,7 +731,7 @@ function renderSnippets() {
   box.querySelectorAll("[data-snip]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const snip = SNIPPETS[Number(btn.dataset.snip)];
-      state.ta.focus();
+      state.ta.focus({ preventScroll: true });  /* never yank the page */
       state.ta.setRangeText(snip.text, state.ta.selectionStart, state.ta.selectionEnd, "end");
       S.acl.raw = state.ta.value;
       S.acl.dirty = true;

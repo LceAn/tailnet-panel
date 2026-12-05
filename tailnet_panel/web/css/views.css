@@ -140,8 +140,11 @@
 
 .acl-card {
   display: flex; flex-direction: column;
-  /* Fill the viewport on a normal screen, but never collapse on a short one. */
-  min-height: clamp(460px, calc(100vh - 210px), 880px);
+  /* Grow with the file, but never past the fold: a real policy is ~100 lines,
+     and past that the editor should scroll its own text instead of pushing the
+     whole page down. */
+  max-height: clamp(460px, calc(100vh - 210px), 880px);
+  min-height: 340px;
 }
 .acl-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -168,7 +171,7 @@
 .editor {
   --ed-pad: 12px 14px;
   --ed-lh: 21px;
-  position: relative; flex: 1; display: flex;
+  position: relative; flex: 1; min-height: 0; display: flex;
   background: var(--surface); font-family: var(--mono); font-size: 12.5px;
   line-height: var(--ed-lh); tab-size: 2;
 }
@@ -225,6 +228,8 @@
 .t-num { color: var(--syn-num); }
 .t-pun { color: var(--syn-punct); }
 
+/* One scroll container per page is enough: the editor scrolls its own text and
+   the rail just runs long, so nothing here gets a nested scrollbar. */
 .acl-side { display: flex; flex-direction: column; gap: 14px; }
 /* The outline follows the editor and can get long; it scrolls inside its card
    instead of stretching the whole rail. */

@@ -209,7 +209,8 @@ Errors look like `{"error": "â€¦", "code": "tailscale_not_connected", "hint": "â
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v   # 63 tests, no deps, no network
+python -m unittest discover -s tests -v          # 63 tests, no deps, no network
+node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 ruff check .                              # optional, config in pyproject.toml
 ```
