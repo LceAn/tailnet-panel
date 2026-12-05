@@ -161,6 +161,14 @@
   font-family: var(--mono); font-size: 10.5px; color: var(--muted-2);
   background: var(--surface); border: 1px solid var(--border-soft);
   padding: 1.5px 6px; border-radius: 5px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* On a narrow screen the ETag hash is the least useful thing in the bar and it
+   pushes 保存策略 onto a second row of its own. The value is still in the title
+   tooltip, and a save either lands or reports a 412 loudly. */
+@media (max-width: 760px) {
+  .acl-etag { display: none; }
 }
 
 /* The gutter, the highlight layer and the textarea are three separate boxes
@@ -208,6 +216,13 @@
   resize: none; outline: none; overflow: auto;
 }
 .codearea textarea::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* The default overlay scrollbar is light-on-dark in dark theme; these two boxes
+   are the ones people actually scroll, so give them matching colours. */
+.codearea textarea, .struct-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
 
 /* Soft wrap. The highlight layer must break exactly like the textarea, and both
    must reserve the same scrollbar gutter, otherwise the colours drift off the
