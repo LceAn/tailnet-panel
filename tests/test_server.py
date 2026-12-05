@@ -222,6 +222,7 @@ class DeviceActionTests(ServerCase):
         status, body, _ = self.json("GET", "/api/cp/acl")
         self.assertEqual(status, 200)
         self.assertIn("acls", body["raw"])
+        self.assertTrue(body["etag"].startswith('"'), "ETag is required for safe writes")
 
         status, body, _ = self.json("POST", "/api/cp/dns?sub=nameservers",
                                     body={"nameservers": ["9.9.9.9"]},
@@ -229,6 +230,31 @@ class DeviceActionTests(ServerCase):
         self.assertEqual(status, 200)
         status, body, _ = self.json("GET", "/api/cp/dns")
         self.assertEqual(body["nameservers"], ["9.9.9.9"])
+
+    def test_acl_validate_rejects_without_writing(self):
+        status, before, _ = self.json("GET", "/api/cp/acl")
+        status, body, _ = self.json("POST", "/api/cp/acl/validate",
+                                    body={"acl": "{ unbalanced"},
+                                    headers={"X-Panel": "1"})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["code"], "invalid_policy")
+        status, after, _ = self.json("GET", "/api/cp/acl")
+        self.assertEqual(before["raw"], after["raw"])
+
+    def test_acl_write_is_conditional_on_etag(self):
+        status, cur, _ = self.json("GET", "/api/cp/acl")
+        text = cur["raw"]
+        status, body, _ = self.json("POST", "/api/cp/acl",
+                                    body={"acl": text, "etag": '"stale"'},
+                                    headers={"X-Panel": "1"})
+        self.assertEqual(status, 409)
+        self.assertEqual(body["code"], "etag_mismatch")
+
+        status, body, _ = self.json("POST", "/api/cp/acl",
+                                    body={"acl": text, "etag": cur["etag"]},
+                                    headers={"X-Panel": "1"})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
 
 
 class IpValidationTests(unittest.TestCase):

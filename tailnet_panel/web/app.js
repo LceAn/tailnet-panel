@@ -349,8 +349,16 @@ async function loadAccount(){
   }
   $("#acctSetup").hidden = true;
   $("#acctMain").hidden = false;
-  $("#acctNote").textContent = "Key 尾号 " + a.tail + " · 仅存 " + (a.configPath || "本机配置文件");
+  $("#acctNote").textContent = a.demo
+    ? "演示模式 · 令牌不会写入磁盘"
+    : "Key 尾号 " + a.tail + " · 仅存 " + (a.configPath || "本机配置文件");
   await refreshAcct();
+  // 深链：#account/dev=<deviceId> 直接展开那台设备
+  const m = (location.hash || "").match(/dev=([^&]+)/);
+  if(m && ACCT_DEV.length){
+    const idx = ACCT_DEV.findIndex(d => d.id === decodeURIComponent(m[1]));
+    if(idx >= 0) manageDev(idx);
+  }
   loadDns();
   loadAcl();
 }
@@ -396,31 +404,134 @@ async function setDns(sub, body){
   await loadDns();
 }
 
+let ACL_ETAG = "", ACL_AT = 0;
+
 async function loadAcl(){
   const box = $("#aclBox");
+  box.value = "";
   box.placeholder = "// 读取中…";
+  $("#aclState").textContent = "";
   try{
     const j = await (await fetch("/api/cp/acl")).json();
     if(j.error){
-      box.value = "";
-      box.placeholder = "// 读取失败：" + String(j.error).slice(0, 220);
+      box.placeholder = "// 读取失败：" + String(j.error).slice(0, 200) +
+        (j.hint ? "\n// " + j.hint : "");
       return;
     }
-    box.value = j.raw || j.acl || JSON.stringify(j, null, 2);
+    box.value = j.raw || "";
+    ACL_ETAG = j.etag || "";
+    ACL_AT = Date.now();
+    renderAclState("已载入");
+    renderAclSummary(j.raw || "");
   }catch(e){
     box.placeholder = "// " + e.message;
   }
 }
 
+function renderAclState(prefix){
+  const el = $("#aclState");
+  if(!el) return;
+  const et = ACL_ETAG ? ACL_ETAG.replace(/^"|"$/g, "").slice(0, 8) : "无";
+  const ago = ACL_AT ? Math.round((Date.now() - ACL_AT) / 1000) + "s 前" : "";
+  el.textContent = `${prefix} · ETag ${et} · ${ago}`;
+}
+
+/* HuJSON → 对象：只用于把当前策略渲染成人类可读的摘要，不参与保存。
+   保存走的是原文回传，所以注释和排版不会丢。 */
+function hujsonParse(text){
+  let out = "", i = 0, inStr = false, esc = false;
+  while(i < text.length){
+    const c = text[i], n = text[i + 1];
+    if(inStr){
+      out += c;
+      if(esc) esc = false;
+      else if(c === "\\") esc = true;
+      else if(c === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if(c === '"'){ inStr = true; out += c; i++; continue; }
+    if(c === "/" && n === "/"){ while(i < text.length && text[i] !== "\n") i++; continue; }
+    if(c === "/" && n === "*"){
+      i += 2;
+      while(i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += c; i++;
+  }
+  out = out.replace(/,\s*([}\]])/g, "$1");
+  return JSON.parse(out);
+}
+
+function renderAclSummary(raw){
+  const box = $("#aclSummary");
+  if(!raw.trim()){ box.innerHTML = ""; return; }
+  let p;
+  try{ p = hujsonParse(raw); }
+  catch(e){
+    box.innerHTML = `<div class="hint">摘要解析失败（不影响原文保存）：${esc(e.message)}</div>`;
+    return;
+  }
+  const kv = obj => Object.entries(obj || {}).map(([k, v]) =>
+    `<div class="rtRow"><span style="min-width:160px;color:var(--muted)">${esc(k)}</span>` +
+    `<span style="white-space:normal">${esc(Array.isArray(v) ? v.join(", ") : String(v))}</span></div>`).join("");
+  const rules = (p.acls || []).map(r =>
+    `<div class="rtRow"><span class="pill">${esc(r.action || "accept")}</span>` +
+    `<span style="color:var(--muted);white-space:normal">${esc((r.src || []).join(", "))}</span>` +
+    `<span>→</span><span style="white-space:normal">${esc((r.dst || []).join(", "))}</span></div>`).join("");
+  const sec = (title, inner) => inner
+    ? `<div style="margin-bottom:12px"><div style="font-size:12px;font-weight:600;margin-bottom:4px">${esc(title)}</div>` +
+      `<div style="max-height:150px;overflow:auto">${inner}</div></div>`
+    : "";
+  box.innerHTML =
+    sec("groups（" + Object.keys(p.groups || {}).length + "）", kv(p.groups)) +
+    sec("hosts（" + Object.keys(p.hosts || {}).length + "）", kv(p.hosts)) +
+    sec("acls（" + (p.acls || []).length + " 条规则）", rules) +
+    (p.ssh ? sec("ssh 规则（" + (p.ssh || []).length + "）", `<div class="hint">已配置 SSH 策略</div>`) : "");
+}
+
+$("#validateAcl").addEventListener("click", async () => {
+  const text = $("#aclBox").value.trim();
+  if(!text){ toast("策略为空"); return; }
+  const btn = $("#validateAcl");
+  btn.disabled = true;
+  try{
+    const r = await X("/api/cp/acl/validate", { method: "POST", body: JSON.stringify({ acl: text }) });
+    const j = await r.json();
+    if(j.error) toast("校验未通过：" + String(j.hint || j.error).replace(/\s+/g, " ").slice(0, 160));
+    else toast("校验通过，可以保存");
+  }finally{
+    btn.disabled = false;
+  }
+});
+
 $("#saveAcl").addEventListener("click", async () => {
   if(roBlock()) return;
   const text = $("#aclBox").value.trim();
   if(!text){ toast("策略为空"); return; }
-  if(!confirm("用编辑框内容整体覆盖当前 ACL 策略？\n\n规则写错可能让所有设备互相不可见。")) return;
-  const r = await X("/api/cp/acl", { method: "POST", body: JSON.stringify({ acl: text }) });
-  const j = await r.json();
-  if(j.error){ toast("保存失败：" + String(j.error).replace(/\s+/g, " ").slice(0, 150)); return; }
-  toast("策略已保存");
+  if(!confirm("用编辑框内容覆盖当前访问策略？\n\n规则写错可能让设备之间突然不通。")) return;
+  const btn = $("#saveAcl");
+  btn.disabled = true;
+  try{
+    const r = await X("/api/cp/acl", {
+      method: "POST",
+      body: JSON.stringify({ acl: text, etag: ACL_ETAG })
+    });
+    const j = await r.json();
+    if(j.error){
+      toast("保存失败：" + String(j.hint || j.error).replace(/\s+/g, " ").slice(0, 160));
+      if(j.code === "etag_mismatch") renderAclState("已被改动，请重新载入");
+      return;
+    }
+    if(j.etag) ACL_ETAG = j.etag;
+    ACL_AT = Date.now();
+    toast("策略已保存并生效");
+    renderAclState("已保存");
+    await loadAcl();
+  }finally{
+    btn.disabled = false;
+  }
 });
 $("#reloadAcl").addEventListener("click", loadAcl);
 
@@ -474,6 +585,9 @@ function renderAcct(){
       ? d.tags.map(t => `<span class="pill">${esc(String(t).replace(/^tag:/, ""))}</span>`).join(" ")
       : `<span style="color:var(--muted-2);font-size:11.5px">无标签</span>`;
     const routes = (d.enabledRoutes || []).map(r => `<span class="pill acc">${esc(r)}</span>`).join(" ");
+    const pending = (d.advertisedRoutes || []).filter(r => !(d.enabledRoutes || []).includes(r));
+    const pendb = pending.length
+      ? `<span class="pill warn" title="设备已宣告但尚未批准">待批准 ${pending.length}</span>` : "";
     const exitb = d.isExitNode ? `<span class="pill acc">出口</span>` : "";
 
     return `<tr>
@@ -482,15 +596,12 @@ function renderAcct(){
         <div class="devmeta">${esc(d.name || "")}</div>
       </td>
       <td>${d.ipv4 ? `<span class="ip" onclick="copy('${esc(d.ipv4)}','IPv4')">${esc(d.ipv4)}</span>` : "—"}</td>
-      <td>${tags} ${routes}</td>
-      <td>${key}</td>
+      <td>${tags} ${routes} ${pendb}</td>
+      <td><span onclick="manageDev(${i})" style="cursor:pointer" title="点击管理密钥过期">${key}</span></td>
       <td><span style="font-size:11.5px;color:var(--muted-2)">${esc(d.lastSeen ? relTime(d.lastSeen) : "—")}</span></td>
       <td>
         <div class="acts" style="opacity:1">
-          <button class="tb" onclick="renameDev(${i})">改名</button>
-          <button class="tb" onclick="tagDev(${i})">标签</button>
-          <button class="tb" onclick="keyDev(${i})">密钥</button>
-          <button class="tb" onclick="routeDev(${i})">路由</button>
+          <button class="tb" onclick="manageDev(${i})">管理</button>
           <button class="tb danger" onclick="delDev(${i})">删除</button>
         </div>
       </td>
@@ -498,53 +609,116 @@ function renderAcct(){
   }).join("") || `<tr><td colspan="6" class="empty">没有设备</td></tr>`;
 }
 
-async function devAction(id, action, extra){
-  if(roBlock()) return false;
-  const r = await X("/api/cp/device?id=" + encodeURIComponent(id) + "&action=" + action,
-                    { method: "POST", body: JSON.stringify(extra || {}) });
-  const j = await r.json();
-  if(j.error){
-    toast("失败：" + String(j.hint || j.error).replace(/\s+/g, " ").slice(0, 150));
-    return false;
+/* ===== 单台设备管理（密钥过期 / 授权 / 出口 / 子网路由 / 标签 / 改名） ===== */
+let DM = null;
+
+function closeDev(){
+  $("#devModal").hidden = true;
+  DM = null;
+}
+
+function manageDev(i){
+  const d = ACCT_DEV[i];
+  if(!d) return;
+  DM = {
+    i: i, d: d,
+    keyOff: !!d.keyExpiryDisabled,
+    auth: !!d.authorized,
+    exit: !!d.isExitNode,
+    routes: new Set(d.enabledRoutes || [])
+  };
+
+  const advertised = d.advertisedRoutes || [];
+  const enabled = d.enabledRoutes || [];
+  const all = Array.from(new Set([].concat(advertised, enabled)));
+  const routeHtml = all.length ? all.map(r =>
+    `<div class="rtRow"><input type="checkbox" data-route="${esc(r)}" ${enabled.includes(r) ? "checked" : ""}>` +
+    `<span>${esc(r)}</span>` +
+    `<span class="rtState">${advertised.includes(r) ? "设备已宣告" : "已批准"}</span></div>`).join("")
+    : `<div class="rtEmpty">这台设备没有宣告任何网段。需要先在它上面执行<br>` +
+      `<code>tailscale up --advertise-routes=192.168.0.0/24</code><br>宣告之后这里才会出现可批准的条目。</div>`;
+
+  $("#dmTitle").innerHTML = `${esc(d.hostname || d.name || "")} ` +
+    `<span class="dmMeta">${esc(d.ipv4 || "")} · ${esc(d.os || "")} · ${esc(d.user || "")}</span>`;
+
+  $("#dmBody").innerHTML =
+    `<div class="srow"><div><div class="lb">设备名</div>` +
+      `<div class="dsc">管理台显示名，不改 MagicDNS 域名</div></div>` +
+      `<input class="inp" id="dmName" value="${esc(d.hostname || "")}" autocomplete="off" spellcheck="false"></div>` +
+    `<div class="srow"><div><div class="lb">标签</div>` +
+      `<div class="dsc">决定它在 ACL 里以 <code>tag:xxx</code> 身份出现，逗号分隔</div></div>` +
+      `<input class="inp" id="dmTags" value="${esc((d.tags || []).join(", "))}" placeholder="tag:server, tag:prod" autocomplete="off" spellcheck="false"></div>` +
+    `<div class="srow"><div><div class="lb">密钥永不过期</div>` +
+      `<div class="dsc">开启后密钥不会到期，设备不会掉线（长期在线的机器常用）；关闭则${d.expires ? "到期（" + esc(d.expires.slice(0, 10)) + "）后需要重新登录" : "到期后需要重新登录"}</div></div>` +
+      `<button class="sw ${DM.keyOff ? "on" : ""}" id="dmKey" title="${DM.keyOff ? "已关闭密钥过期" : "密钥会到期"}"></button></div>` +
+    `<div class="srow"><div><div class="lb">设备授权</div>` +
+      `<div class="dsc">关闭后这台设备无法接入 tailnet</div></div>` +
+      `<button class="sw ${DM.auth ? "on" : ""}" id="dmAuth"></button></div>` +
+    `<div class="srow"><div><div class="lb">出口节点</div>` +
+      `<div class="dsc">允许它作为 exit node 承担公网出口</div></div>` +
+      `<button class="sw ${DM.exit ? "on" : ""}" id="dmExit"></button></div>` +
+    `<div class="srow" style="align-items:flex-start"><div style="flex:1"><div class="lb">子网路由</div>` +
+      `<div class="dsc">勾选即批准该网段，取消勾选等于撤销</div>` +
+      `<div class="rtList">${routeHtml}</div></div></div>` +
+    `<div class="dmNote">子网路由必须先在设备端宣告（<code>tailscale up --advertise-routes=…</code>），这里只是批准；勾选 <code>0.0.0.0/0</code> 并开启出口节点，它才会真正承担公网出口。</div>`;
+
+  const tog = (sel, key) => {
+    const btn = $(sel);
+    if(!btn) return;
+    btn.onclick = () => { DM[key] = !DM[key]; btn.classList.toggle("on", DM[key]); };
+  };
+  tog("#dmKey", "keyOff");
+  tog("#dmAuth", "auth");
+  tog("#dmExit", "exit");
+
+  $("#devModal").hidden = false;
+}
+
+$("#dmCancel").addEventListener("click", closeDev);
+
+$("#dmDelete").addEventListener("click", () => {
+  if(!DM) return;
+  const i = DM.i;
+  closeDev();
+  delDev(i);
+});
+
+$("#dmSave").addEventListener("click", async () => {
+  if(roBlock()) return;
+  if(!DM) return;
+  const d = DM.d;
+  const name = ($("#dmName").value || "").trim();
+  const tags = ($("#dmTags").value || "").split(",").map(s => s.trim()).filter(Boolean);
+  const routes = Array.from(document.querySelectorAll("#dmBody input[data-route]:checked"))
+    .map(el => el.dataset.route);
+
+  const jobs = [];
+  const same = (a, b) => a.slice().sort().join("\u0000") === b.slice().sort().join("\u0000");
+  if(name && name !== (d.hostname || "")) jobs.push(["name", { name: name }]);
+  if(!same(tags, d.tags || [])) jobs.push(["tags", { tags: tags }]);
+  if(DM.keyOff !== !!d.keyExpiryDisabled) jobs.push(["key", { keyExpiryDisabled: DM.keyOff }]);
+  if(DM.auth !== !!d.authorized) jobs.push(["authorized", { authorized: DM.auth }]);
+  if(!same(routes, d.enabledRoutes || []) || DM.exit !== !!d.isExitNode){
+    jobs.push(["routes", { routes: routes, setExitNode: DM.exit }]);
   }
-  toast("已提交");
+
+  if(!jobs.length){ toast("没有改动"); closeDev(); return; }
+
+  const btn = $("#dmSave");
+  btn.disabled = true; btn.textContent = "提交中…";
+  const bad = [];
+  for(const job of jobs){
+    const r = await X("/api/cp/device?id=" + encodeURIComponent(d.id) + "&action=" + job[0],
+                      { method: "POST", body: JSON.stringify(job[1]) });
+    const j = await r.json().catch(() => ({ error: "响应不是 JSON" }));
+    if(j.error) bad.push(job[0] + "：" + String(j.hint || j.error).replace(/\s+/g, " ").slice(0, 90));
+  }
+  btn.disabled = false; btn.textContent = "应用改动";
+  closeDev();
   await refreshAcct();
-  return true;
-}
-
-async function renameDev(i){
-  const d = ACCT_DEV[i];
-  const v = await ask("改设备名（只改管理台显示名，不动 MagicDNS）", d.hostname || d.name, "new-name");
-  if(v === null || !v) return;
-  await devAction(d.id, "name", { name: v });
-}
-
-async function tagDev(i){
-  const d = ACCT_DEV[i];
-  const v = await ask("标签，逗号分隔（必须以 tag: 开头）", (d.tags || []).join(","), "tag:server,tag:prod");
-  if(v === null) return;
-  await devAction(d.id, "tags", { tags: v.split(",").map(s => s.trim()).filter(Boolean) });
-}
-
-async function keyDev(i){
-  const d = ACCT_DEV[i];
-  const next = !d.keyExpiryDisabled;
-  const msg = next
-    ? `关闭「${d.hostname || d.name}」的密钥过期？\n\n关闭后它不会因密钥到期而掉线（永久设备常用）。`
-    : `恢复「${d.hostname || d.name}」的密钥过期？\n\n恢复后到期即掉线，需要重新登录。`;
-  if(!confirm(msg)) return;
-  await devAction(d.id, "key", { keyExpiryDisabled: next });
-}
-
-async function routeDev(i){
-  const d = ACCT_DEV[i];
-  const v = await ask("已批准的网段（逗号分隔；清空则全部撤销）", (d.enabledRoutes || []).join(","), "192.168.0.0/24");
-  if(v === null) return;
-  await devAction(d.id, "routes", {
-    routes: v.split(",").map(s => s.trim()).filter(Boolean),
-    setExitNode: !!d.isExitNode
-  });
-}
+  toast(bad.length ? "部分失败 — " + bad[0] + (bad.length > 1 ? " 等 " + bad.length + " 项" : "")
+                   : "已应用 " + jobs.length + " 项改动");
+});
 
 async function delDev(i){
   if(roBlock()) return;
@@ -681,7 +855,7 @@ document.addEventListener("keydown", e => {
 });
 
 (async () => { await loadMeta(); await load(true); })();
-if(location.hash === "#health") toggleHealth();
-else if(location.hash === "#account") switchView("account");
-else if(location.hash === "#local") switchView("local");
+if(location.hash.startsWith("#health")) toggleHealth();
+else if(location.hash.startsWith("#account")) switchView("account");
+else if(location.hash.startsWith("#local")) switchView("local");
 timer = setInterval(() => { if(!document.hidden) load(false); }, 15000);

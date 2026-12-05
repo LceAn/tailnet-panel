@@ -182,7 +182,7 @@ tr:hover .acts{opacity:1}
 .tb.danger{color:var(--bad)}
 .tb.danger:hover{background:var(--bad-soft)}
 
-.aclBox{width:100%;min-height:190px;font-family:var(--mono);font-size:12px;line-height:1.6;
+.aclBox{width:100%;min-height:280px;font-family:var(--mono);font-size:12px;line-height:1.6;
     padding:12px;border-radius:9px;border:1px solid var(--border);background:var(--bg);
     color:var(--text);outline:none;resize:vertical}
 .aclBox:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -249,3 +249,20 @@ tr:hover .acts{opacity:1}
 
 /* controls disabled by read-only mode still explain themselves on hover */
 .sw[disabled],.tb[disabled],.sel[disabled],.btn[disabled]{opacity:.45;cursor:not-allowed}
+
+/* --- device management modal --- */
+.mbox.dev{max-width:660px;max-height:86vh;overflow:auto}
+.mbox.dev h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mbox.dev .dmMeta{font-family:var(--mono);font-size:11px;color:var(--muted-2);font-weight:400}
+.mbox.dev .srow{padding:10px 0}
+.mbox.dev .srow .lb{display:flex;align-items:center;gap:6px}
+.mbox.dev .inp{appearance:none;border:1px solid var(--border);background:var(--bg);color:var(--text);
+  border-radius:8px;padding:6px 9px;font-family:var(--mono);font-size:12px;width:230px;outline:none}
+.mbox.dev .inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.rtList{margin-top:2px}
+.rtRow{display:flex;align-items:center;gap:8px;padding:5px 0;font-family:var(--mono);font-size:12px}
+.rtRow input{accent-color:var(--accent);width:14px;height:14px;cursor:pointer}
+.rtRow .rtState{font-family:inherit;font-size:10.5px;color:var(--muted-2)}
+.rtEmpty{font-size:11.5px;color:var(--muted-2);line-height:1.6}
+.dmNote{font-size:11.5px;color:var(--muted);background:var(--bg);border:1px solid var(--border-soft);
+  border-radius:8px;padding:9px 11px;line-height:1.6;margin:8px 0 2px}

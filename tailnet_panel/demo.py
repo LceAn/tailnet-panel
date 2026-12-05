@@ -302,14 +302,28 @@ class DemoControlPlane:
         return {"ok": True}
 
     # acl / dns --------------------------------------------------------------
-    def acl_get(self) -> Any:
-        return {"raw": self._acl}
+    def _etag(self) -> str:
+        import hashlib
+        return '"%s"' % hashlib.sha256(self._acl.encode("utf-8")).hexdigest()[:16]
 
-    def acl_put(self, text: str) -> Any:
+    def acl_get(self) -> Any:
+        return {"raw": self._acl, "etag": self._etag(), "format": "hujson"}
+
+    def acl_validate(self, text: str) -> Any:
         if not text.strip():
             raise ControlPlaneError("策略内容为空", code="bad_request", status=400)
-        self._acl = text
+        if text.count("{") != text.count("}"):
+            raise ControlPlaneError("策略括号不配对", code="invalid_policy", status=400,
+                                    hint="策略没有通过校验，未写入任何东西。")
         return {"ok": True}
+
+    def acl_put(self, text: str, etag: str = "") -> Any:
+        self.acl_validate(text)
+        if etag and etag != self._etag():
+            raise ControlPlaneError("策略在编辑期间被改过（ETag 不匹配）", code="etag_mismatch",
+                                    status=409, hint="重新载入后再保存。")
+        self._acl = text
+        return {"ok": True, "etag": self._etag()}
 
     def dns_get(self) -> Dict[str, Any]:
         return {

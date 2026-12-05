@@ -2,14 +2,23 @@
 
 > 本地运行的 Tailscale 设备看板：设备列表、直连/DERP 路径、密钥过期、DERP 延迟 —— 数据全部来自本机 `tailscaled`。
 
-[![CI](https://github.com/LceAn/tailnet-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/LceAn/tailnet-panel/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](pyproject.toml)
-[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
+![CI](https://github.com/LceAn/tailnet-panel/actions/workflows/ci.yml/badge.svg)
+
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
+
+
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)
+
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
 [English](README.md) · 简体中文
 
 ![概览](docs/screenshots/overview.png)
+
+逐台设备管理（密钥永不过期 / 授权 / 出口节点 / 按已宣告网段批准子网路由）：
+
+![设备管理](docs/screenshots/device.png)
 
 ## 为什么要有它
 
@@ -17,17 +26,17 @@
 
 这个项目走的是最笨的那条路：直接调用有文档的 `tailscale` 子命令（`status --json`、`netcheck`、`debug prefs`、`whois`、`ping`、`set`）。这些命令在 Windows、macOS、Linux 上都不需要提权。于是你得到的是一个可以一直开着的页面，而不是一个需要启动的应用。
 
-* **看设备不需要登录、不需要令牌** —— 设备列表、IP、直连还是中继、逐台延迟探测、密钥过期、DERP 体检，全都本地拿。
-* **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
-* **零依赖。** 只用标准库，一个进程，一个目录。
+- **看设备不需要登录、不需要令牌** —— 设备列表、IP、直连还是中继、逐台延迟探测、密钥过期、DERP 体检，全都本地拿。
+- **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
+- **零依赖。** 只用标准库，一个进程，一个目录。
 
 ## 三个页面
 
-| 页面 | 需要令牌吗 | 能做什么 |
-| --- | --- | --- |
-| **概览** | 不需要 | 设备表（MagicDNS 名、IPv4、系统、直连/中继及其节点、上下行流量、密钥过期徽标）、点 IP 复制、`tailscale ping` 实测延迟与路径、复制 `tailscale ssh` 命令、网络体检面板（DERP 延迟条形图） |
-| **本机设置** | 不需要 | 连接/断开、切换出口节点、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、本机主机名、`whois` 反查 |
-| **账户管理** | 需要 | 远端设备改名 / 打标签 / 关闭密钥过期 / 批准网段路由 / 删除；tailnet 全局 DNS（MagicDNS、域名服务器、搜索域）；ACL 策略原文编辑 |
+| 页面       | 需要令牌吗 | 能做什么                                                                                                                     |
+| -------- | ----- | ------------------------------------------------------------------------------------------------------------------------ |
+| **概览**   | 不需要   | 设备表（MagicDNS 名、IPv4、系统、直连/中继及其节点、上下行流量、密钥过期徽标）、点 IP 复制、`tailscale ping` 实测延迟与路径、复制 `tailscale ssh` 命令、网络体检面板（DERP 延迟条形图） |
+| **本机设置** | 不需要   | 连接/断开、切换出口节点、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、本机主机名、`whois` 反查                                              |
+| **账户管理** | 需要    | 逐台设备管理：改名、标签、**密钥永不过期**、授权、出口节点、**按已宣告网段逐条批准子网路由**、删除（一次提交，部分失败会指出是哪一项）；tailnet 全局 DNS（MagicDNS、域名服务器、搜索域）；ACL 策略原文编辑（校验 → 带 ETag 保存 → 摘要预览） |
 
 ## 安装
 
@@ -88,16 +97,16 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 
 这玩意儿能改网络设置，给了令牌还能删设备，所以：
 
-| 措施 | 行为 |
-| --- | --- |
-| 绑定地址 | 默认只绑 `127.0.0.1`。`--host` 填非回环地址会拒绝启动，除非再加 `--allow-lan` |
-| Host 头校验 | `Host` 不是本机回环的请求一律拒绝 —— 这是挡住 DNS rebinding 的关键 |
-| 写操作守卫 | 每个 `POST`/`DELETE` 必须带 `X-Panel: 1` **且** 同源 `Origin`；跨站表单和 `no-cors` 请求都造不出来 |
-| CSP | `default-src 'self'`，不含任何外部源，页面无法加载或外发任何东西 |
-| 令牌落盘 | 存用户配置目录、权限 `0600`、原子替换；页面永远只看到后 4 位 |
-| 令牌传输 | 只发往 `api.tailscale.com`，走 TLS，Basic 认证空密码 |
-| 只读模式 | `--readonly` 让所有写操作返回 `403 readonly` |
-| 输入校验 | IP 参数先按 IP 字面量解析再交给子进程，全程不经过 shell |
+| 措施       | 行为                                                                            |
+| -------- | ----------------------------------------------------------------------------- |
+| 绑定地址     | 默认只绑 `127.0.0.1`。`--host` 填非回环地址会拒绝启动，除非再加 `--allow-lan`                      |
+| Host 头校验 | `Host` 不是本机回环的请求一律拒绝 —— 这是挡住 DNS rebinding 的关键                                |
+| 写操作守卫    | 每个 `POST`/`DELETE` 必须带 `X-Panel: 1` **且** 同源 `Origin`；跨站表单和 `no-cors` 请求都造不出来 |
+| CSP      | `default-src 'self'`，不含任何外部源，页面无法加载或外发任何东西                                    |
+| 令牌落盘     | 存用户配置目录、权限 `0600`、原子替换；页面永远只看到后 4 位                                           |
+| 令牌传输     | 只发往 `api.tailscale.com`，走 TLS，Basic 认证空密码                                     |
+| 只读模式     | `--readonly` 让所有写操作返回 `403 readonly`                                          |
+| 输入校验     | IP 参数先按 IP 字面量解析再交给子进程，全程不经过 shell                                            |
 
 一句话威胁模型：浏览器里的恶意网页，或同一台机器上的其他普通用户。上面几行都能挡住。如果你用 `--allow-lan` 把它挂到局域网上，风险自负 —— 参数本身会打印警告。
 
@@ -105,51 +114,50 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 
 1. 打开 <https://login.tailscale.com/admin/settings/keys> → **Generate access token**
 2. 按需勾权限：
-
-   | 权限 | 解锁的功能 |
-   | --- | --- |
-   | `devices:read` | 账户设备表 |
-   | `devices:write` | 改名、标签、密钥过期、删除 |
-   | `routes:write` | 批准子网路由 / 出口节点 |
-   | `dns` | MagicDNS、域名服务器、搜索域 |
-   | `policy_file` | 读写 ACL 策略 |
-
+   | 权限              | 解锁的功能              |
+   | --------------- | ------------------ |
+   | `devices:read`  | 账户设备表              |
+   | `devices:write` | 改名、标签、密钥过期、删除      |
+   | `routes:write`  | 批准子网路由 / 出口节点      |
+   | `dns`           | MagicDNS、域名服务器、搜索域 |
+   | `policy_file`   | 读写 ACL 策略          |
 3. 粘进 **账户管理**。保存前会先调 `/tailnet/-/devices` 验证，令牌无效直接拒绝并丢弃。
 
 验证通过之前不会往磁盘写任何东西。
 
 ## 命令行参数
 
-| 参数 | 默认 | 说明 |
-| --- | --- | --- |
-| `-p, --port` | `8724` | 端口（环境变量 `$TAILNET_PANEL_PORT`） |
-| `--host` | `127.0.0.1` | 绑定网卡（`$TAILNET_PANEL_HOST`） |
-| `--tailscale PATH` | 自动探测 | 指定 `tailscale` 路径（`$TAILSCALE_EXE`） |
-| `--readonly` | 关 | 拒绝所有写操作 |
-| `--demo` | 关 | 合成数据，不碰 daemon |
-| `--allow-lan` | 关 | 绑定非回环地址时必须加 |
-| `--open` / `--no-open` | 打开浏览器 | |
-| `--check` | — | 打印诊断信息；daemon 不可达时返回非 0 |
-| `-v`, `-vv` | 关 | INFO / DEBUG 日志（DEBUG 会记录每个请求） |
+| 参数                     | 默认          | 说明                                  |
+| ---------------------- | ----------- | ----------------------------------- |
+| `-p, --port`           | `8724`      | 端口（环境变量 `$TAILNET_PANEL_PORT`）      |
+| `--host`               | `127.0.0.1` | 绑定网卡（`$TAILNET_PANEL_HOST`）         |
+| `--tailscale PATH`     | 自动探测        | 指定 `tailscale` 路径（`$TAILSCALE_EXE`） |
+| `--readonly`           | 关           | 拒绝所有写操作                             |
+| `--demo`               | 关           | 合成数据，不碰 daemon                      |
+| `--allow-lan`          | 关           | 绑定非回环地址时必须加                         |
+| `--open` / `--no-open` | 打开浏览器       |                                     |
+| `--check`              | —           | 打印诊断信息；daemon 不可达时返回非 0             |
+| `-v`, `-vv`            | 关           | INFO / DEBUG 日志（DEBUG 会记录每个请求）      |
 
 ## HTTP 接口
 
 全部返回 JSON，写操作需要 `X-Panel: 1`。
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `GET` | `/api/health` | 版本、demo/只读标记、解析到的二进制路径、配置路径 |
-| `GET` | `/api/status?force=1` | 归一化后的 `tailscale status` |
-| `GET` | `/api/netcheck` | 解析后的 `tailscale netcheck`（缓存 120 秒） |
-| `GET`/`POST` | `/api/local/prefs` | 本机偏好读写（只改你提交的字段） |
-| `POST` | `/api/local/conn?action=up\|down` | 连接 / 断开 |
-| `GET` | `/api/local/whois?ip=` | `tailscale whois` |
-| `GET` | `/api/ping?ip=` | `tailscale ping`，取前 6 行 |
-| `GET`/`POST`/`DELETE` | `/api/account` | 令牌状态 / 安装 / 清除 |
-| `GET` | `/api/cp/devices` | 账户级设备列表 |
-| `POST`/`DELETE` | `/api/cp/device?id=&action=` | `name`、`tags`、`key`、`routes`、`authorized` |
-| `GET`/`POST` | `/api/cp/acl` | ACL 策略 |
-| `GET`/`POST` | `/api/cp/dns?sub=` | `nameservers`、`searchpaths`、`preferences` |
+| 方法                    | 路径                                | 用途                                        |
+| --------------------- | --------------------------------- | ----------------------------------------- |
+| `GET`                 | `/api/health`                     | 版本、demo/只读标记、解析到的二进制路径、配置路径               |
+| `GET`                 | `/api/status?force=1`             | 归一化后的 `tailscale status`                  |
+| `GET`                 | `/api/netcheck`                   | 解析后的 `tailscale netcheck`（缓存 120 秒）       |
+| `GET`/`POST`          | `/api/local/prefs`                | 本机偏好读写（只改你提交的字段）                          |
+| `POST`                | `/api/local/conn?action=up\|down` | 连接 / 断开                                   |
+| `GET`                 | `/api/local/whois?ip=`            | `tailscale whois`                         |
+| `GET`                 | `/api/ping?ip=`                   | `tailscale ping`，取前 6 行                   |
+| `GET`/`POST`/`DELETE` | `/api/account`                    | 令牌状态 / 安装 / 清除                            |
+| `GET`                 | `/api/cp/devices`                 | 账户级设备列表                                   |
+| `POST`/`DELETE`       | `/api/cp/device?id=&action=`      | `name`、`tags`、`key`、`routes`、`authorized` |
+| `GET`/`POST`          | `/api/cp/acl`                     | ACL 策略（原文 HuJSON + ETag 条件写）        |
+| `POST`                | `/api/cp/acl/validate`            | 只校验，不写入                              |
+| `GET`/`POST`          | `/api/cp/dns?sub=`                | `nameservers`、`searchpaths`、`preferences` |
 
 错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
 
@@ -177,11 +185,11 @@ tailnet_panel/
 
 ## 已知限制
 
-* 其它设备只能读不能改：任何**远端**设备的写操作都必须有控制面令牌。
-* 未封装 Auth Key（`/keys`）、Webhook、设备状态（posture）相关接口。
-* 没做 Taildrop、文件传输、`tailscale serve/funnel`。
-* 需要支持这些子命令的 `tailscale`（1.30+）。
-* 界面目前只有中文。
+- 其它设备只能读不能改：任何**远端**设备的写操作都必须有控制面令牌。
+- 未封装 Auth Key（`/keys`）、Webhook、设备状态（posture）相关接口。
+- 没做 Taildrop、文件传输、`tailscale serve/funnel`。
+- 需要支持这些子命令的 `tailscale`（1.30+）。
+- 界面目前只有中文。
 
 ## 许可
 

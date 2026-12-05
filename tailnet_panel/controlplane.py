@@ -74,34 +74,68 @@ class ControlPlane:
         self._write(cfg)
 
     # ----------------------------------------------------------------- plumbing
-    def request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None,
-                key: Optional[str] = None) -> Any:
+    def request(self, method: str, path: str,
+                body: Optional[Any] = None,
+                key: Optional[str] = None,
+                headers: Optional[Dict[str, str]] = None,
+                content_type: Optional[str] = None,
+                want_headers: bool = False) -> Any:
+        """One call to the control-plane API.
+
+        ``body`` may be a dict (encoded as JSON) or a raw ``str``/``bytes``
+        payload. The latter is what the policy-file endpoints need: they accept
+        HuJSON verbatim, so comments and formatting survive a round-trip.
+        """
         token = (key or self.key).strip()
         if not token:
             raise ControlPlaneError("未配置 API Key", code="no_token", status=401,
                                     hint="在「账户管理」里粘贴 tskey-api-… 令牌。")
 
-        data = json.dumps(body).encode("utf-8") if body is not None else None
+        data = None
+        ctype = content_type
+        if body is not None:
+            if isinstance(body, bytes):
+                data, ctype = body, ctype or "application/hujson"
+            elif isinstance(body, str):
+                data, ctype = body.encode("utf-8"), ctype or "application/hujson"
+            else:
+                data, ctype = json.dumps(body).encode("utf-8"), ctype or "application/json"
+
         req = urllib.request.Request(API_ROOT + path, data=data, method=method)
         # Basic auth with an empty password is how Tailscale expects the token.
         credential = base64.b64encode((token + ":").encode()).decode()
         req.add_header("Authorization", "Basic " + credential)
-        req.add_header("Accept", "application/json")
+        req.add_header("Accept", headers.get("Accept", "application/json") if headers else "application/json")
         req.add_header("User-Agent", "tailnet-panel")
         if data is not None:
-            req.add_header("Content-Type", "application/json")
+            req.add_header("Content-Type", ctype or "application/json")
+        for name, value in (headers or {}).items():
+            if name.lower() == "accept" or not value:
+                continue
+            req.add_header(name, value)
 
+        resp_headers: Dict[str, str] = {}
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
+            try:
+                message = json.loads(detail).get("message") or detail
+            except Exception:  # noqa: BLE001 - non-JSON error bodies happen
+                message = detail
             hint = ""
             if exc.code == 401:
                 hint = "令牌无效、已过期或被吊销，重新生成一个。"
             elif exc.code == 403:
-                hint = "令牌权限不足：需要 devices:write / routes:write / dns / policy_file。"
-            raise ControlPlaneError(detail or ("HTTP %d" % exc.code),
+                hint = ("令牌权限不足：这次操作需要 devices:write / routes:write / "
+                        "dns / policy_file 中的对应一项。")
+            elif exc.code == 404:
+                hint = "设备不存在或不在这个令牌可管理的 tailnet 内。"
+            elif exc.code == 412:
+                hint = "这里的东西在你编辑期间被改过了，先重新载入再保存。"
+            raise ControlPlaneError(message or ("HTTP %d" % exc.code),
                                     code="api_http_%d" % exc.code,
                                     status=exc.code if 400 <= exc.code < 600 else 502,
                                     hint=hint)
@@ -110,12 +144,15 @@ class ControlPlane:
                                     code="api_unreachable", status=502,
                                     hint="检查网络与代理设置。")
 
+        if want_headers and not raw.strip():
+            return {}, resp_headers
         if not raw.strip():
             return {}
         try:
-            return json.loads(raw)
+            payload = json.loads(raw)
         except ValueError:
-            return {"raw": raw}
+            payload = {"raw": raw}
+        return (payload, resp_headers) if want_headers else payload
 
     def verify(self, token: str) -> Dict[str, Any]:
         """Validate a token without persisting it. Returns the device payload."""
@@ -203,13 +240,57 @@ class ControlPlane:
         return self.request("DELETE", "/device/%s" % device_id)
 
     # -------------------------------------------------------------------- acl
-    def acl_get(self) -> Any:
-        return self.request("GET", "/tailnet/-/acl")
+    #: The policy file is HuJSON (JSON with comments). Ask for it verbatim so
+    #: the editor round-trips the user's own formatting instead of a normalised
+    #: blob that would silently drop every comment on save.
+    ACL_ACCEPT = "application/hujson"
 
-    def acl_put(self, text: str) -> Any:
+    def acl_get(self) -> Dict[str, Any]:
+        payload, headers = self.request("GET", "/tailnet/-/acl",
+                                        headers={"Accept": self.ACL_ACCEPT},
+                                        want_headers=True)
+        if isinstance(payload, dict) and "raw" in payload:
+            raw = payload["raw"]
+        else:
+            raw = json.dumps(payload, indent=2, ensure_ascii=False)
+        return {
+            "raw": raw,
+            "etag": headers.get("etag", ""),
+            "format": "hujson",
+            "tailnet": self.tailnet_name(),
+        }
+
+    def acl_validate(self, text: str) -> Dict[str, Any]:
+        """Dry-run the policy. Never writes anything.
+
+        Note: the upstream endpoint answers ``200`` even for an invalid policy
+        and puts the reason in ``message``, so the status code alone is useless.
+        """
         if not text.strip():
             raise ControlPlaneError("策略内容为空", code="bad_request", status=400)
-        return self.request("POST", "/tailnet/-/acl", {"acl": text})
+        payload = self.request("POST", "/tailnet/-/acl/validate", text,
+                               content_type=self.ACL_ACCEPT)
+        if isinstance(payload, dict) and payload.get("message"):
+            raise ControlPlaneError(str(payload["message"]), code="invalid_policy",
+                                    status=400, hint="策略没有通过校验，未写入任何东西。")
+        return {"ok": True}
+
+    def acl_put(self, text: str, etag: str = "") -> Dict[str, Any]:
+        """Replace the policy file. Raw HuJSON body, guarded by ``If-Match``.
+
+        Tailscale rejects a bare ``{"acl": "..."}`` envelope, and without the
+        ETag a concurrent edit by someone else in the admin console would be
+        silently overwritten.
+        """
+        if not text.strip():
+            raise ControlPlaneError("策略内容为空", code="bad_request", status=400)
+        self.acl_validate(text)
+        headers = {"If-Match": etag} if etag else {}
+        payload, resp = self.request("POST", "/tailnet/-/acl", text,
+                                     headers=headers,
+                                     content_type=self.ACL_ACCEPT,
+                                     want_headers=True)
+        return {"ok": True, "etag": resp.get("etag", ""), "result": payload}
 
     # -------------------------------------------------------------------- dns
     def dns_get(self) -> Dict[str, Any]:

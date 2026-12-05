@@ -136,12 +136,15 @@
 
       <div class="card pad" style="margin-top:16px">
         <h2>访问策略 ACL</h2>
-        <p class="hint">HuJSON 原文。保存会整体覆盖当前策略，生效前请自己确认规则正确。</p>
+        <p class="hint">HuJSON 原文，注释会原样保留。保存前先点「校验」，通过后才会写入；写入带 ETag 条件，别处改过会拒绝覆盖。</p>
         <textarea id="aclBox" class="aclBox" spellcheck="false" placeholder="// 加载中…"></textarea>
         <div class="krow">
+          <button class="btn" id="validateAcl">校验</button>
           <button class="btn" id="saveAcl">保存策略</button>
-          <button class="btn" id="reloadAcl">重新加载</button>
+          <button class="btn ghost" id="reloadAcl">重新载入</button>
+          <span id="aclState" class="hint" style="margin-left:auto"></span>
         </div>
+        <div id="aclSummary" style="margin-top:14px"></div>
       </div>
     </div>
   </div>
@@ -165,6 +168,17 @@
     </div>
   </div>
 
+</div>
+<div id="devModal" class="modal" hidden>
+  <div class="mbox dev">
+    <h3 id="dmTitle"></h3>
+    <div id="dmBody"></div>
+    <div class="macts">
+      <button class="btn ghost" id="dmDelete" style="margin-right:auto">删除设备</button>
+      <button class="btn" id="dmCancel">取消</button>
+      <button class="btn" id="dmSave">应用改动</button>
+    </div>
+  </div>
 </div>
 <div id="modal" class="modal" hidden>
   <div class="mbox">

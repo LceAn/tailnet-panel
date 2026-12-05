@@ -39,13 +39,20 @@ DEVICES = {
 
 
 class StubPlane(ControlPlane):
-    def __init__(self, payload=None, path=None):
+    def __init__(self, payload=None, path=None, headers=None):
         super().__init__(path=path)
         self.payload = DEVICES if payload is None else payload
+        self.resp_headers = headers or {}
         self.calls = []
 
-    def request(self, method, path, body=None, key=None):
-        self.calls.append((method, path, body, key))
+    def request(self, method, path, body=None, key=None, headers=None,
+                content_type=None, want_headers=False):
+        self.calls.append({
+            "method": method, "path": path, "body": body, "key": key,
+            "headers": headers or {}, "content_type": content_type,
+        })
+        if want_headers:
+            return self.payload, self.resp_headers
         return self.payload
 
 
@@ -109,8 +116,8 @@ class DeviceTests(unittest.TestCase):
         with self.assertRaises(ControlPlaneError):
             plane.device_action("d1", "tags", {"tags": ["prod"]})
         plane.device_action("d1", "tags", {"tags": ["tag:prod"]})
-        self.assertEqual(plane.calls[-1][1], "/device/d1/tags")
-        self.assertEqual(plane.calls[-1][2], {"tags": ["tag:prod"]})
+        self.assertEqual(plane.calls[-1]["path"], "/device/d1/tags")
+        self.assertEqual(plane.calls[-1]["body"], {"tags": ["tag:prod"]})
 
     def test_unknown_action(self):
         with self.assertRaises(ControlPlaneError):
@@ -119,22 +126,66 @@ class DeviceTests(unittest.TestCase):
     def test_key_and_routes_payloads(self):
         plane = StubPlane()
         plane.device_action("d1", "key", {"keyExpiryDisabled": True})
-        self.assertEqual(plane.calls[-1][2], {"keyExpiryDisabled": True})
+        self.assertEqual(plane.calls[-1]["body"], {"keyExpiryDisabled": True})
         plane.device_action("d1", "routes",
                             {"routes": ["192.168.50.0/24"], "setExitNode": False})
-        self.assertEqual(plane.calls[-1][2],
+        self.assertEqual(plane.calls[-1]["body"],
                          {"routes": ["192.168.50.0/24"], "setExitNode": False})
 
     def test_dns_subresource_routing(self):
         plane = StubPlane()
         plane.dns_set("nameservers", {"nameservers": ["1.1.1.1"]})
-        self.assertTrue(plane.calls[-1][1].endswith("/dns/nameservers"))
+        self.assertTrue(plane.calls[-1]["path"].endswith("/dns/nameservers"))
         with self.assertRaises(ControlPlaneError):
             plane.dns_set("nope", {})
 
     def test_empty_acl_rejected(self):
         with self.assertRaises(ControlPlaneError):
             StubPlane().acl_put("   ")
+
+class AclTests(unittest.TestCase):
+    """The policy file is HuJSON and must be round-tripped verbatim."""
+
+    HJSON = '{\n\t// 保留注释\n\t"acls": [{"action": "accept", "src": ["*"], "dst": ["*:*"]}]\n}\n'
+
+    def test_get_asks_for_hujson_and_returns_etag(self):
+        plane = StubPlane(payload={"raw": self.HJSON}, headers={"etag": '"abc"'})
+        out = plane.acl_get()
+        self.assertEqual(out["raw"], self.HJSON)
+        self.assertEqual(out["etag"], '"abc"')
+        self.assertEqual(plane.calls[-1]["headers"], {"Accept": "application/hujson"})
+
+    def test_get_falls_back_to_json_body(self):
+        out = StubPlane(payload={"acls": []}).acl_get()
+        self.assertIn('"acls"', out["raw"])
+
+    def test_validate_surfaces_message_sent_with_http_200(self):
+        plane = StubPlane(payload={"message": 'action="nope" is not supported'})
+        with self.assertRaises(ControlPlaneError) as ctx:
+            plane.acl_validate(self.HJSON)
+        self.assertEqual(ctx.exception.code, "invalid_policy")
+        self.assertIn("nope", str(ctx.exception))
+
+    def test_put_sends_raw_hujson_guarded_by_etag(self):
+        plane = StubPlane(payload={}, headers={"etag": '"new"'})
+        out = plane.acl_put(self.HJSON, '"old"')
+        put = plane.calls[-1]
+        self.assertEqual(put["method"], "POST")
+        self.assertEqual(put["path"], "/tailnet/-/acl")
+        self.assertIsInstance(put["body"], str, "must not be an {\"acl\": ...} envelope")
+        self.assertEqual(put["headers"]["If-Match"], '"old"')
+        self.assertEqual(out["etag"], '"new"')
+
+    def test_put_validates_before_writing(self):
+        plane = StubPlane(payload={"message": "boom"})
+        with self.assertRaises(ControlPlaneError):
+            plane.acl_put(self.HJSON, "")
+        self.assertEqual([c["path"] for c in plane.calls], ["/tailnet/-/acl/validate"])
+
+    def test_put_without_etag_is_unconditional(self):
+        plane = StubPlane(payload={}, headers={})
+        plane.acl_put(self.HJSON, "")
+        self.assertEqual(plane.calls[-1]["headers"], {})
 
 
 if __name__ == "__main__":

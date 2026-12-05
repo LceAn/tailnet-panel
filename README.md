@@ -12,6 +12,10 @@ English · [简体中文](README.zh-CN.md)
 
 ![Overview](docs/screenshots/overview.png)
 
+Per-device management (key expiry, authorisation, exit node, approving the subnet routes a device actually advertises):
+
+![Device management](docs/screenshots/device.png)
+
 ## Why this exists
 
 The official admin console is a website: every glance at your devices costs a

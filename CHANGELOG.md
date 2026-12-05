@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] — 2026-12-06
+
+Fixes the two things that made the account tab feel half-finished once a real
+token was pasted: the policy editor could not actually write, and per-device
+settings were hidden behind blind yes/no prompts.
+
+### Fixed
+
+* **ACL edits were silently dropped.** The client posted `{"acl": "<text>"}`,
+  but the policy endpoints take the HuJSON file as the raw request body — so
+  every save came back as a validation error while the UI reported it as
+  accepted. The body is now sent verbatim with `Content-Type: application/hujson`.
+* **Policy reads stripped comments.** `GET /acl` was requested with
+  `Accept: application/json`, which returns a normalised blob; the editor now
+  asks for `application/hujson`, so comments and formatting survive a
+  round-trip.
+* **Concurrent edits could be overwritten.** Writes now carry the ETag from the
+  last read in `If-Match`; a stale editor gets `412` and an actionable hint
+  instead of clobbering someone else's change.
+* Noisy `ConnectionAbortedError` tracebacks when a browser cancelled a fetch.
+
+### Added
+
+* Per-device management panel: key expiry (永不过期), device authorisation,
+  exit-node approval, **subnet route approval as checkboxes** over the routes
+  the device actually advertises, tags and rename — all diffed and applied in
+  one go, with partial-failure reporting.
+* ACL panel: 校验 (dry-run, nothing written), 保存 with ETag guard, 重新载入,
+  and a parsed summary of `groups` / `hosts` / `acls` so the policy is readable
+  without staring at raw JSON. `#account/dev=<id>` deep-links a device.
+* Advertised-but-unapproved routes surface as a 待批准 badge in the device table.
+* 6 new unit tests for the policy client (raw body, ETag, 200-with-message).
+
 ## [1.0.0] — 2026-12-05
 
 First release. The feature set was built and validated against a real
@@ -46,4 +79,5 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.1.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.1.0
 [1.0.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.0.0

@@ -22,6 +22,7 @@ import ipaddress
 import json
 import logging
 import re
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -127,6 +128,18 @@ class PanelServer(ThreadingHTTPServer):
     def __init__(self, address: Tuple[str, int], runtime: Runtime) -> None:
         self.runtime = runtime
         super().__init__(address, make_handler(runtime))
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """Clients that close a keep-alive socket early are not errors.
+
+        Browsers do this constantly (page reloads, cancelled fetches), and the
+        default handler would print a full traceback for every one of them.
+        """
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError,
+                            ConnectionError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class BaseHandler(BaseHTTPRequestHandler):
@@ -304,7 +317,11 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.api(lambda: self.runtime.cp.device_action(device_id, action, body))
 
         if path == "/api/cp/acl":
-            return self.api(lambda: self.runtime.cp.acl_put(str(body.get("acl") or "")))
+            return self.api(lambda: self.runtime.cp.acl_put(
+                str(body.get("acl") or ""), str(body.get("etag") or "")))
+
+        if path == "/api/cp/acl/validate":
+            return self.api(lambda: self.runtime.cp.acl_validate(str(body.get("acl") or "")))
 
         if path == "/api/cp/dns":
             sub = (query.get("sub", [""])[0] or "").strip()
