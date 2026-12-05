@@ -236,7 +236,11 @@ class ControlPlane:
             device["pendingRoutes"] = [r for r in advertised
                                        if r not in enabled and r not in ("0.0.0.0/0", "::/0")]
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        # One request per device, so the pool size is what decides the wall-clock
+        # time here. Sixteen parallel calls keep a normal tailnet under one round
+        # trip without hammering the API for very large ones.
+        workers = min(16, max(4, len(devices)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(fetch, devices))
 
     def device_action(self, device_id: str, action: str,
