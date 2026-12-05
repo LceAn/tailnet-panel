@@ -1,0 +1,190 @@
+# Tailnet Panel
+
+> 本地运行的 Tailscale 设备看板：设备列表、直连/DERP 路径、密钥过期、DERP 延迟 —— 数据全部来自本机 `tailscaled`。
+
+[![CI](https://github.com/LceAn/tailnet-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/LceAn/tailnet-panel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](pyproject.toml)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](pyproject.toml)
+
+[English](README.md) · 简体中文
+
+![概览](docs/screenshots/overview.png)
+
+## 为什么要有它
+
+官方管理台是个网页：每看一眼设备，就要登录一次、绕公网一圈。开源桌面客户端又少得可怜 —— Windows 上基本只有一款，而且 2025 年 5 月就停更了，原因正是它绑死了 tailscaled 的私有 LocalAPI，而那个接口每个版本都在变。
+
+这个项目走的是最笨的那条路：直接调用有文档的 `tailscale` 子命令（`status --json`、`netcheck`、`debug prefs`、`whois`、`ping`、`set`）。这些命令在 Windows、macOS、Linux 上都不需要提权。于是你得到的是一个可以一直开着的页面，而不是一个需要启动的应用。
+
+* **看设备不需要登录、不需要令牌** —— 设备列表、IP、直连还是中继、逐台延迟探测、密钥过期、DERP 体检，全都本地拿。
+* **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
+* **零依赖。** 只用标准库，一个进程，一个目录。
+
+## 三个页面
+
+| 页面 | 需要令牌吗 | 能做什么 |
+| --- | --- | --- |
+| **概览** | 不需要 | 设备表（MagicDNS 名、IPv4、系统、直连/中继及其节点、上下行流量、密钥过期徽标）、点 IP 复制、`tailscale ping` 实测延迟与路径、复制 `tailscale ssh` 命令、网络体检面板（DERP 延迟条形图） |
+| **本机设置** | 不需要 | 连接/断开、切换出口节点、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、本机主机名、`whois` 反查 |
+| **账户管理** | 需要 | 远端设备改名 / 打标签 / 关闭密钥过期 / 批准网段路由 / 删除；tailnet 全局 DNS（MagicDNS、域名服务器、搜索域）；ACL 策略原文编辑 |
+
+## 安装
+
+需要 Python 3.9+，以及已装好的 Tailscale。
+
+```bash
+# 推荐：独立环境、进 PATH、升级方便
+pipx install tailnet-panel
+tailnet-panel
+
+# 或者克隆后直接跑，不装任何东西
+python -m tailnet_panel
+
+# 或者常规 pip
+pip install tailnet-panel
+```
+
+浏览器会自动打开，`--no-open` 可关掉。启动信息大致是：
+
+```
+  Tailnet Panel 1.0.0
+  --------------------------------------------------------
+  dashboard   http://127.0.0.1:8724
+  tailscale   C:\Program Files\Tailscale\tailscale.exe
+  devices     15 (8 online)
+  config      C:\Users\you\AppData\Roaming\TailnetPanel\config.json
+  --------------------------------------------------------
+  Ctrl+C to stop
+```
+
+还没装、只想先看看界面？用演示模式：
+
+```bash
+tailnet-panel --demo
+```
+
+`--demo` 不碰你的 daemon、不碰配置文件、不联网，本仓库的所有截图就是这么做出来的（所以截图里没有真实设备名和 IP）。
+
+### Windows 单文件版
+
+```powershell
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
+# -> dist\tailnet-panel.exe   目标机器无需安装 Python
+```
+
+## 它怎么工作
+
+```
+浏览器  ──HTTP──▶  127.0.0.1:8724（Python 标准库）  ──CLI──▶  本机 tailscaled
+                        │
+                        └────HTTPS（只有你填了令牌才会）────▶ api.tailscale.com
+```
+
+**刻意不走 LocalAPI**：那是私有接口，不稳定，绑上去就等着某天升级后炸掉。CLI 慢一点，但能一直用。`tailscale status --json` 有 2 秒缓存，刷新页面不会刷出一堆进程。
+
+## 安全模型
+
+这玩意儿能改网络设置，给了令牌还能删设备，所以：
+
+| 措施 | 行为 |
+| --- | --- |
+| 绑定地址 | 默认只绑 `127.0.0.1`。`--host` 填非回环地址会拒绝启动，除非再加 `--allow-lan` |
+| Host 头校验 | `Host` 不是本机回环的请求一律拒绝 —— 这是挡住 DNS rebinding 的关键 |
+| 写操作守卫 | 每个 `POST`/`DELETE` 必须带 `X-Panel: 1` **且** 同源 `Origin`；跨站表单和 `no-cors` 请求都造不出来 |
+| CSP | `default-src 'self'`，不含任何外部源，页面无法加载或外发任何东西 |
+| 令牌落盘 | 存用户配置目录、权限 `0600`、原子替换；页面永远只看到后 4 位 |
+| 令牌传输 | 只发往 `api.tailscale.com`，走 TLS，Basic 认证空密码 |
+| 只读模式 | `--readonly` 让所有写操作返回 `403 readonly` |
+| 输入校验 | IP 参数先按 IP 字面量解析再交给子进程，全程不经过 shell |
+
+一句话威胁模型：浏览器里的恶意网页，或同一台机器上的其他普通用户。上面几行都能挡住。如果你用 `--allow-lan` 把它挂到局域网上，风险自负 —— 参数本身会打印警告。
+
+## 远端设备管理（可选）
+
+1. 打开 <https://login.tailscale.com/admin/settings/keys> → **Generate access token**
+2. 按需勾权限：
+
+   | 权限 | 解锁的功能 |
+   | --- | --- |
+   | `devices:read` | 账户设备表 |
+   | `devices:write` | 改名、标签、密钥过期、删除 |
+   | `routes:write` | 批准子网路由 / 出口节点 |
+   | `dns` | MagicDNS、域名服务器、搜索域 |
+   | `policy_file` | 读写 ACL 策略 |
+
+3. 粘进 **账户管理**。保存前会先调 `/tailnet/-/devices` 验证，令牌无效直接拒绝并丢弃。
+
+验证通过之前不会往磁盘写任何东西。
+
+## 命令行参数
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `-p, --port` | `8724` | 端口（环境变量 `$TAILNET_PANEL_PORT`） |
+| `--host` | `127.0.0.1` | 绑定网卡（`$TAILNET_PANEL_HOST`） |
+| `--tailscale PATH` | 自动探测 | 指定 `tailscale` 路径（`$TAILSCALE_EXE`） |
+| `--readonly` | 关 | 拒绝所有写操作 |
+| `--demo` | 关 | 合成数据，不碰 daemon |
+| `--allow-lan` | 关 | 绑定非回环地址时必须加 |
+| `--open` / `--no-open` | 打开浏览器 | |
+| `--check` | — | 打印诊断信息；daemon 不可达时返回非 0 |
+| `-v`, `-vv` | 关 | INFO / DEBUG 日志（DEBUG 会记录每个请求） |
+
+## HTTP 接口
+
+全部返回 JSON，写操作需要 `X-Panel: 1`。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/health` | 版本、demo/只读标记、解析到的二进制路径、配置路径 |
+| `GET` | `/api/status?force=1` | 归一化后的 `tailscale status` |
+| `GET` | `/api/netcheck` | 解析后的 `tailscale netcheck`（缓存 120 秒） |
+| `GET`/`POST` | `/api/local/prefs` | 本机偏好读写（只改你提交的字段） |
+| `POST` | `/api/local/conn?action=up\|down` | 连接 / 断开 |
+| `GET` | `/api/local/whois?ip=` | `tailscale whois` |
+| `GET` | `/api/ping?ip=` | `tailscale ping`，取前 6 行 |
+| `GET`/`POST`/`DELETE` | `/api/account` | 令牌状态 / 安装 / 清除 |
+| `GET` | `/api/cp/devices` | 账户级设备列表 |
+| `POST`/`DELETE` | `/api/cp/device?id=&action=` | `name`、`tags`、`key`、`routes`、`authorized` |
+| `GET`/`POST` | `/api/cp/acl` | ACL 策略 |
+| `GET`/`POST` | `/api/cp/dns?sub=` | `nameservers`、`searchpaths`、`preferences` |
+
+错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
+
+## 开发
+
+```bash
+python -m unittest discover -s tests -v   # 51 个测试，无依赖、不联网
+python -m tailnet_panel --demo            # 手工点一点
+ruff check .                              # 可选，配置在 pyproject.toml
+```
+
+```
+tailnet_panel/
+  cli.py           参数解析、doctor、启动横幅
+  server.py        路由、静态资源、安全护栏
+  tailscale.py     本机 daemon 访问 + 纯函数解析器（有测试）
+  controlplane.py  api.tailscale.com 客户端（有测试）
+  config.py        用户配置、原子 0600 写入（有测试）
+  errors.py        错误 → {code, hint, status}
+  demo.py          演示用合成后端，截图也靠它
+  web/             index.html、styles.css、app.js、favicon.svg
+```
+
+加一个接口需要三处小改动：`server.py` 加路由、对应后端类加方法、`tests/test_server.py` 加用例。
+
+## 已知限制
+
+* 其它设备只能读不能改：任何**远端**设备的写操作都必须有控制面令牌。
+* 未封装 Auth Key（`/keys`）、Webhook、设备状态（posture）相关接口。
+* 没做 Taildrop、文件传输、`tailscale serve/funnel`。
+* 需要支持这些子命令的 `tailscale`（1.30+）。
+* 界面目前只有中文。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。
+
+与 Tailscale Inc. 无隶属关系。"Tailscale" 是 Tailscale Inc. 的商标，本项目只是调用它。

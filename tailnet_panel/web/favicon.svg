@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tailnet Panel">
+  <rect width="64" height="64" rx="14" fill="#3b5bdb"/>
+  <g fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round">
+    <path d="M16 22 L32 32 L48 22"/>
+    <path d="M16 22 V42 L32 52"/>
+    <path d="M48 22 V42 L32 52"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="16" cy="22" r="4.4"/>
+    <circle cx="48" cy="22" r="4.4"/>
+    <circle cx="32" cy="32" r="4.4"/>
+    <circle cx="16" cy="42" r="3.4"/>
+    <circle cx="48" cy="42" r="3.4"/>
+    <circle cx="32" cy="52" r="3.4"/>
+  </g>
+</svg>

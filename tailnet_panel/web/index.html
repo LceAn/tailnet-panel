@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Local dashboard for your Tailscale tailnet — devices, connection paths, key expiry and network health, read straight from the local tailscaled.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<title>Tailnet 设备看板</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="banner" id="banner" hidden></div>
+
+  <header>
+    <div>
+      <h1>Tailnet 设备看板</h1>
+      <div class="sub" id="subline">正在读取本机 tailscaled…</div>
+      <div class="self" id="selfline"></div>
+    </div>
+    <div class="tools">
+      <div class="search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" placeholder="搜索名称 / IP / 系统…" autocomplete="off" spellcheck="false">
+      </div>
+      <button class="btn" id="health">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-5 3 10 2-5h7"/></svg>
+        网络体检
+      </button>
+      <button class="btn" id="refresh">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+        刷新
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-v="overview">概览</button>
+    <button class="tab" data-v="account">账户管理</button>
+    <button class="tab" data-v="local">本机设置</button>
+  </nav>
+
+  <div class="view" id="v-overview">
+  <div class="stats" id="stats"></div>
+
+  <div class="card health" id="healthPanel" style="display:none">
+    <div class="hhead">
+      <h2>网络体检 · DERP 中继延迟（数值越低越好）</h2>
+      <button class="btn ghost" id="healthClose">收起</button>
+    </div>
+    <div class="facts" id="healthFacts"></div>
+    <div class="derp" id="healthDerp"></div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34%">设备</th>
+          <th style="width:14%">Tailscale IP</th>
+          <th style="width:9%" class="hide-sm">系统</th>
+          <th style="width:17%">连接</th>
+          <th style="width:13%" class="hide-sm">流量</th>
+          <th style="width:13%;text-align:right">操作</th>
+        </tr>
+      </thead>
+      <tbody id="rows">
+        <tr><td colspan="6" class="empty">加载中…</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="foot">
+    <span id="gen"></span>
+    <span>数据来自本机 <code style="font-family:var(--mono)">tailscale status --json</code>，不经过官网</span>
+    <span id="verinfo" class="verinfo"></span>
+  </div>
+  </div>
+
+  <div class="view" id="v-account" hidden>
+    <div class="card pad" id="acctSetup" hidden>
+      <h2>填入 Tailscale API Key</h2>
+      <p class="hint">
+        本机 <code>tailscaled</code> 只能管这台机器。改别的设备的名称、打标签、批准子网路由、禁用密钥过期、删除设备，以及 ACL 和 DNS，都要走控制面 API —— 需要一把令牌。
+        Key 只写入 <code id="cfgPath">本机配置目录</code>（权限 0600），页面永不回显，也不会发给任何第三方。
+      </p>
+      <ol class="steps">
+        <li>打开 <a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noreferrer">Settings → Keys</a>，点 <b>Generate access token</b></li>
+        <li>有效期按需选（建议 90 天），权限勾上下面这几个</li>
+        <li>把 <code>tskey-api-…</code> 粘到下面，保存时会立刻调一次设备列表做验证，失败自动丢弃</li>
+      </ol>
+      <div class="scopes">
+        <span class="pill acc">devices:read</span>
+        <span class="pill acc">devices:write</span>
+        <span class="pill acc">routes:write</span>
+        <span class="pill acc">dns</span>
+        <span class="pill acc">policy_file</span>
+      </div>
+      <div class="krow">
+        <input id="apiKey" type="password" placeholder="tskey-api-xxxxCNTRL-xxxxxxxxxxxx" autocomplete="off" spellcheck="false">
+        <button class="btn" id="saveKey">保存并验证</button>
+      </div>
+    </div>
+
+    <div id="acctMain" hidden>
+      <div class="stats" id="acctStats"></div>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:22%">设备</th>
+              <th style="width:12%">IP</th>
+              <th style="width:17%">标签 / 路由</th>
+              <th style="width:13%">密钥</th>
+              <th style="width:11%">最后在线</th>
+              <th style="width:25%;text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="acctRows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="foot">
+        <span id="acctNote"></span>
+        <button class="btn ghost" id="clearKey">清除本机保存的 Key</button>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="pad" style="padding-bottom:2px">
+          <h2>DNS</h2>
+          <p class="hint">改动直接写入 tailnet 全局 DNS 设置。</p>
+        </div>
+        <div class="pad" style="padding-top:0" id="dnsRows"><div class="empty">读取中…</div></div>
+      </div>
+
+      <div class="card pad" style="margin-top:16px">
+        <h2>访问策略 ACL</h2>
+        <p class="hint">HuJSON 原文。保存会整体覆盖当前策略，生效前请自己确认规则正确。</p>
+        <textarea id="aclBox" class="aclBox" spellcheck="false" placeholder="// 加载中…"></textarea>
+        <div class="krow">
+          <button class="btn" id="saveAcl">保存策略</button>
+          <button class="btn" id="reloadAcl">重新加载</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="v-local" hidden>
+    <div class="card">
+      <div class="pad" style="padding-bottom:2px">
+        <h2>本机连接偏好</h2>
+        <p class="hint">改动经 <code>tailscale set</code> 立即生效，只作用于这台机器，不需要管理员权限。</p>
+      </div>
+      <div class="pad" style="padding-top:0" id="localRows"><div class="empty">读取中…</div></div>
+    </div>
+    <div class="card pad" style="margin-top:16px">
+      <h2>whois 反查</h2>
+      <p class="hint">输入 100.x 地址，查它属于哪台设备、哪个账号、带什么能力。</p>
+      <div class="krow">
+        <input id="whoisIp" placeholder="100.119.168.108" autocomplete="off" spellcheck="false">
+        <button class="btn" id="whoisBtn">查询</button>
+      </div>
+      <pre id="whoisOut" class="pingbox" style="display:none;margin:12px 0 0;border-radius:8px;border:1px solid var(--border-soft)"></pre>
+    </div>
+  </div>
+
+</div>
+<div id="modal" class="modal" hidden>
+  <div class="mbox">
+    <h3 id="mTitle"></h3>
+    <input id="mInput" class="mInput" autocomplete="off" spellcheck="false">
+    <div class="macts">
+      <button class="btn" id="mCancel">取消</button>
+      <button class="btn" id="mOk">确定</button>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="app.js" defer></script>
+</body>
+</html>

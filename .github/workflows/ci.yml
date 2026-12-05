@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit and end-to-end tests
+        run: python -m unittest discover -s tests -v
+      - name: CLI smoke test (demo backend, no daemon needed)
+        run: python -m tailnet_panel --demo --check
+      - name: Help output renders
+        run: python -m tailnet_panel --help
+
+  build:
+    name: package
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+      - name: Install the wheel and run it
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          tailnet-panel --version
+          python -c "from importlib.resources import files; print('assets:', len(list(files('tailnet_panel').joinpath('web').iterdir())))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*

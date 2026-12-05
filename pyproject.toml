@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tailnet-panel"
+version = "1.0.0"
+description = "Local web dashboard for your Tailscale tailnet: devices, connection paths, key expiry and network health, read straight from the local tailscaled."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Tailnet Panel contributors" }]
+keywords = ["tailscale", "tailnet", "wireguard", "vpn", "dashboard", "network"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Web Environment",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Networking",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.5", "build>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/LceAn/tailnet-panel"
+Issues = "https://github.com/LceAn/tailnet-panel/issues"
+Changelog = "https://github.com/LceAn/tailnet-panel/blob/main/CHANGELOG.md"
+
+[project.scripts]
+tailnet-panel = "tailnet_panel.cli:main"
+
+[tool.setuptools]
+packages = ["tailnet_panel"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+tailnet_panel = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
