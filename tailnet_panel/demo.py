@@ -202,7 +202,7 @@ DEMO_DEVICES = [
      "clientVersion": "1.86.2", "advertisedRoutes": [], "enabledRoutes": [],
      "isExitNode": False, "user": DEMO_USER, "blocksIncoming": False},
     {"id": "demo-5", "name": "old-laptop." + DEMO_TAILNET, "hostname": "old-laptop",
-     "os": "windows", "ipv4": "100.101.1.18", "ipv6": [], "tags": [],
+     "os": "windows", "ipv4": "100.101.1.18", "ipv6": "", "tags": [],
      "keyExpiryDisabled": False, "expires": _future(-3), "authorized": True,
      "lastSeen": _ago(minutes=52), "created": _ago(hours=6000),
      "clientVersion": "1.74.0", "advertisedRoutes": [], "enabledRoutes": [],
