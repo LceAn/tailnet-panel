@@ -186,7 +186,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          assets=(artifacts/Tailnet-Panel-*-windows-x64.exe artifacts/*.whl artifacts/*.tar.gz)
+          # Both window builds, named `Tailnet-Panel-<tag>-windows-x64[.exe|-native.zip]`.
+          assets=(artifacts/Tailnet-Panel-*-windows-x64.exe artifacts/Tailnet-Panel-*-windows-x64-native.zip artifacts/*.whl artifacts/*.tar.gz)
           # A release can also be created from the web UI on the same tag, so
           # never assume it is ours to create.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

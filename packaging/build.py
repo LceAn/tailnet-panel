@@ -5,8 +5,8 @@
 
 The default build is one file of ~10 MB and opens the panel in an Edge/Chrome
 app window. ``--native`` ships Qt WebEngine so the panel gets a real application
-window; that is a directory of ~570 MB, so it is collected rather than packed —
-unpacking 200 MB of Qt on every launch would take 50 seconds.
+window; that is a directory, so it is collected rather than packed — unpacking
+200 MB of Qt on every launch would take 50 seconds.
 """
 
 from __future__ import annotations
@@ -22,6 +22,71 @@ REPO = HERE.parent
 SPEC = HERE / "tailnet-panel.spec"
 SPEC_NATIVE = HERE / "tailnet-panel-native.spec"
 ICON = HERE / "icon.ico"
+
+# PyInstaller's PySide6 hook copies everything Qt ships, not the subset the
+# frozen app can reach. These are the parts a widgets + WebEngine program can
+# never load: Qt's own UI translations, the *debug* halves of the WebEngine
+# resource packs (only devtools reads them), and the modules behind them.
+# Anything the running app does use stays — Core, Gui, Widgets, Network, Qml,
+# Quick, WebChannel, WebEngineCore, shader tools, and opengl32sw, which is the
+# software fallback that keeps the window alive in RDP sessions.
+UNUSED_GLOBS = (
+    "PySide6/translations",
+    "PySide6/resources/*.debug.pak",
+    "PySide6/resources/*.debug.bin",
+    "PySide6/Qt6Charts.dll",
+    "PySide6/Qt6DataVisualization.dll",
+    "PySide6/Qt6Graphs.dll",
+    "PySide6/Qt6Location.dll",
+    "PySide6/Qt6Multimedia.dll",
+    "PySide6/Qt6MultimediaWidgets.dll",
+    "PySide6/Qt6RemoteObjects*.dll",
+    "PySide6/Qt6Scxml*.dll",
+    "PySide6/Qt6Sensors*.dll",
+    "PySide6/Qt6Test.dll",
+    "PySide6/Qt6TextToSpeech.dll",
+    "PySide6/Qt6WebView*.dll",
+    "PySide6/Qt63D*.dll",
+    "PySide6/Qt6Quick3D*.dll",
+    "PySide6/qml/Qt3D",
+    "PySide6/qml/Qt5Compat",
+    "PySide6/qml/QtCharts",
+    "PySide6/qml/QtDataVisualization",
+    "PySide6/qml/QtGraphs",
+    "PySide6/qml/QtGraphs2D",
+    "PySide6/qml/QtLocation",
+    "PySide6/qml/QtMultimedia",
+    "PySide6/qml/QtPositioning",
+    "PySide6/qml/QtQuick3D",
+    "PySide6/qml/QtRemoteObjects",
+    "PySide6/qml/QtScxml",
+    "PySide6/qml/QtSensors",
+    "PySide6/qml/QtTest",
+    "PySide6/qml/QtTextToSpeech",
+    "PySide6/qml/QtWebView",
+    "PySide6/plugins/sqldrivers",
+    "PySide6/plugins/multimedia",
+)
+
+
+def _measure(path: Path) -> int:
+    if path.is_dir():
+        return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    return path.stat().st_size if path.exists() else 0
+
+
+def prune_native(dist_dir: Path) -> int:
+    """Drop the Qt pieces the frozen app cannot load. Returns bytes freed."""
+    internal = dist_dir / "_internal"
+    freed = 0
+    for pattern in UNUSED_GLOBS:
+        for path in internal.glob(pattern):
+            freed += _measure(path)
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+    return freed
 
 
 def ensure_icon() -> None:
@@ -70,6 +135,9 @@ def main() -> int:
         print("build finished but %s is missing" % target, file=sys.stderr)
         return 1
     if target.is_dir():
+        freed = prune_native(target)
+        if freed:
+            print("\npruned %.0f MB of Qt the frozen app cannot load" % (freed / (1024 * 1024)))
         size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
         print("\nbuilt %s (%.0f MB, directory)" % (target, size / (1024 * 1024)))
         print("run:  \"%s\"" % (target / "Tailnet Panel.exe"))

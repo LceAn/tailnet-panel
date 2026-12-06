@@ -27,6 +27,11 @@ Chromium, no browser process anywhere.
 
 ### Changed
 
+* The native build prunes what a frozen widgets + WebEngine app can never load —
+  Qt's 164 translation files, the `.debug.pak` / `.debug.bin` halves of the
+  WebEngine resource packs, and the Quick3D / Charts / Multimedia / 3D modules
+  with their qml trees and plugins. 566 MB → 390 MB, and the panel still renders
+  the dashboard in the same window.
 * `desktop` extra pulls `PySide6-Essentials` + `PySide6-Addons` +
   `PySide6-WebEngine` (WebEngine became its own wheel in 6.12). The base install
   still has no dependencies at all.

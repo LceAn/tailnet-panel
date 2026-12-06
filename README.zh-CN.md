@@ -95,10 +95,10 @@ tailnet-panel --demo
 
 | | 体积 | 启动 | 窗口是什么 |
 | --- | --- | --- | --- |
-| **原生**（默认，`--shell qt`） | 目录约 566 MB | ~5.5 s | Qt 窗口，自带 Chromium（Qt WebEngine）。系统标题栏、记住窗口位置，任务管理器里只有它自己，没有任何浏览器 |
+| **原生**（默认，`--shell qt`） | 目录约 390 MB | ~5.5 s | Qt 窗口，自带 Chromium（Qt WebEngine）。系统标题栏、记住窗口位置，任务管理器里只有它自己，没有任何浏览器 |
 | **轻量**（`--shell app`） | 单文件约 9.5 MB | ~2 s | Edge/Chrome 的**应用模式**窗口（无地址栏、无标签页、独立 profile）。需要机器上已有浏览器 |
 
-原生版的体积是 Qt WebEngine 的代价 —— 它自带一整套 Chromium，换来的是一台没装 Edge 的机器上也能跑同样的窗口。轻量版反过来：几 MB，但任务列表里能看到浏览器进程。
+原生版的体积是 Qt WebEngine 的代价 —— 它自带一整套 Chromium，换来的是一台没装 Edge 的机器上也能跑同样的窗口。构建时已经把冻结后永远加载不到的部分剔掉了（Qt 自带翻译、WebEngine 资源包的 debug 副本、Quick3D/Charts/Multimedia 等），566 MB 降到 390 MB。轻量版反过来：几 MB，但任务列表里能看到浏览器进程。
 
 ```bash
 pipx install "tailnet-panel[desktop]"   # 含 PySide6，装原生窗口

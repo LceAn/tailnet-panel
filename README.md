@@ -99,12 +99,15 @@ implementations, chosen with `--shell`:
 
 | | Size | Startup | What the window is |
 | --- | --- | --- | --- |
-| **native** (default, `--shell qt`) | ~566 MB directory | ~5.5 s | A Qt window with its own Chromium (Qt WebEngine). System frame, remembered geometry, one process in the task list — no browser anywhere |
+| **native** (default, `--shell qt`) | ~390 MB directory | ~5.5 s | A Qt window with its own Chromium (Qt WebEngine). System frame, remembered geometry, one process in the task list — no browser anywhere |
 | **app** (`--shell app`) | ~9.5 MB single file | ~2 s | An Edge/Chrome **app-mode** window — no tabs, no address bar, own profile. Needs a browser that is already installed |
 
 The native size is the price of Qt WebEngine: it carries a whole Chromium, which
-is what makes the window identical on a machine that has no Edge. The app build
-is the other trade: a few megabytes, and a browser process in the task list.
+is what makes the window identical on a machine that has no Edge. The build
+already drops what the frozen app can never load — Qt's own translations, the
+debug halves of the WebEngine resource packs, Quick3D/Charts/Multimedia — which
+takes it from 566 MB to 390 MB. The app build is the other trade: a few
+megabytes, and a browser process in the task list.
 
 ```bash
 pipx install "tailnet-panel[desktop]"   # pulls PySide6, enables the native window
