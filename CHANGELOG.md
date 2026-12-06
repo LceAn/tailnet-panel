@@ -34,7 +34,7 @@ LAN" case is no longer something you have to be brave about.
   to accept a new key from the network.
 * `/api/app/settings`, `/api/app/key`, `/api/app/login`; `/api/health` now reports
   the panel's listen state, whether a key is required and where the file lives.
-* 25 new tests (106 total) covering `panel.json` sanitising, the settings API and
+* 26 new tests (107 total) covering `panel.json` sanitising, the settings API and
   the gate against real non-loopback sockets, plus the desktop shell's argument
   handling.
 

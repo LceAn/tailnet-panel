@@ -41,6 +41,12 @@ class ParserTests(unittest.TestCase):
     def test_demo_flag_survives_the_desktop_parser(self):
         self.assertTrue(desktop.build_parser().parse_args(["--demo"]).demo)
 
+    def test_desktop_flag_is_hidden_but_still_tolerated(self):
+        parser = desktop.build_parser()
+        self.assertNotIn("--desktop", parser.format_help())
+        # Pasting a full CLI command line must not fail here.
+        self.assertTrue(parser.parse_args(["--desktop"]).window)
+
 
 class SingleInstanceTests(unittest.TestCase):
     def setUp(self):

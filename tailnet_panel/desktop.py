@@ -116,8 +116,20 @@ def already_running(host: str, port: int) -> bool:
     return isinstance(payload, dict) and "version" in payload and "tailscale" in payload
 
 
+def _hide_desktop_flag(parser: argparse.ArgumentParser) -> None:
+    """Hide ``--desktop``: it is how the CLI got here, not something to pass again.
+
+    It stays parseable on purpose — pasting a full ``tailnet-panel --desktop …``
+    command line into the desktop entry point should not fail.
+    """
+    for action in parser._actions:
+        if "--desktop" in action.option_strings:
+            action.help = argparse.SUPPRESS
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = cli.build_parser(appconfig.sanitize({}))
+    _hide_desktop_flag(parser)
     parser.prog = "tailnet-panel-desktop"
     parser.description = ("Open the dashboard in its own desktop window. "
                           "Closing the window stops the panel.")
