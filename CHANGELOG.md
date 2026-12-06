@@ -4,6 +4,67 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2026-12-06
+
+The panel stops being just a web page: it gets a window you can launch, its own
+settings file, and a password in front of LAN access — so the "expose it to the
+LAN" case is no longer something you have to be brave about.
+
+### Added
+
+* **Desktop build.** `tailnet-panel-desktop` (or `tailnet-panel --desktop`) starts
+  the same server on a free private port and opens it with Edge/Chrome in **app
+  mode** — no address bar, no tabs, a dedicated profile so the window size
+  survives restarts. One window is one process: closing it shuts the server down,
+  nothing is left listening. No new dependencies.
+* **`dist/Tailnet Panel.exe`** — a single-file, windowed PyInstaller build
+  (~9.5 MB, no console) via `python packaging/build.py`. Logs land in
+  `%APPDATA%\TailnetPanel\desktop.log`.
+* **Icon pipeline.** `packaging/make_icon.py` rasterises the favicon mark and
+  packs it into a multi-size `.ico` with nothing but the standard library.
+* **Panel settings page (面板设置)** and `panel.json` in the user config dir —
+  the panel's own configuration, deliberately separate from the API token file:
+  `host`, `port`, `allowLan`, `readonly`, `openBrowser`, `theme`, `accessKey`.
+  Restart-only fields are flagged in the UI, which also hands you a copyable start
+  command; everything else takes effect immediately.
+* **LAN access gate.** Binding `0.0.0.0` generates a 32-character key. Loopback
+  clients stay password-free; every other client gets a login page and a key sent
+  as `X-Panel-Key` or the `tp_key` cookie (`HttpOnly`, `SameSite=Strict`, 30 days),
+  compared with `hmac.compare_digest`. Failures are delayed, and the API refuses
+  to accept a new key from the network.
+* `/api/app/settings`, `/api/app/key`, `/api/app/login`; `/api/health` now reports
+  the panel's listen state, whether a key is required and where the file lives.
+* 25 new tests (106 total) covering `panel.json` sanitising, the settings API and
+  the gate against real non-loopback sockets, plus the desktop shell's argument
+  handling.
+
+### Changed
+
+* CLI defaults now come from `panel.json`; flags override them for that run.
+  `--readonly` gained a `--no-readonly` counterpart, and `--port 0` means "pick
+  something free" (what the desktop build does by default, so it never fights a
+  command-line instance over 8724).
+* Panel settings writes bypass `readonly` — otherwise turning read-only on would
+  be a one-way door. They still require `X-Panel`, a same-origin `Origin` and,
+  on the LAN, the key.
+* The login page is served under its own `Content-Security-Policy`
+  (`default-src 'none'`), and stays usable when the panel's JS is not.
+* Sidebar is now seven pages; 面板设置 is where 端口 / 监听地址 / 局域网口令 /
+  只读 / 默认主题 live.
+
+### Fixed
+
+* Two `Content-Security-Policy` headers were sent whenever a handler supplied its
+  own, which browsers treat as the intersection — the login page would have been
+  blank.
+* With a wildcard bind, the same-origin check rejected legitimate writes because
+  it compared `Origin` against `127.0.0.1`; it now falls back to the request's
+  `Host` header.
+* The 面板设置 page collapsed into a single narrow column at 700–1100 px, and long
+  config paths wrapped mid-character. Paths in the UI now show as `~\AppData\…`.
+* `Runtime` defaulted to whatever `panel.json` happened to be on the machine,
+  which made tests order- and machine-dependent; defaults now come from code.
+
 ## [1.2.0] — 2026-12-06
 
 Closes the feature gaps against the control-plane API and rebuilds the UI as a
@@ -137,6 +198,7 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.3.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.2.0
 [1.1.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.1.0
 [1.0.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.0.0

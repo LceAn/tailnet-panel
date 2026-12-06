@@ -11,6 +11,7 @@ export const S = {
   keys: null,
   settings: null,
   webhooks: null,
+  panel: null,             // this panel's own config (panel.json)
   acl: {
     raw: "",
     etag: "",

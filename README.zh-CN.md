@@ -24,6 +24,10 @@
 
 ![访问策略](docs/screenshots/policy.png)
 
+面板设置：监听地址、端口、局域网口令、只读开关、默认主题，改完哪些字段要重启一眼能看出来：
+
+![面板设置](docs/screenshots/settings.png)
+
 ## 为什么要有它
 
 官方管理台是个网页：每看一眼设备，就要登录一次、绕公网一圈。开源桌面客户端又少得可怜 —— Windows 上基本只有一款，而且 2025 年 5 月就停更了，原因正是它绑死了 tailscaled 的私有 LocalAPI，而那个接口每个版本都在变。
@@ -34,7 +38,7 @@
 - **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
 - **零依赖。** 只用标准库，一个进程，一个目录。
 
-## 六个页面
+## 七个页面
 
 | 页面        | 需要令牌吗     | 能做什么                                                                                                |
 | --------- | --------- | --------------------------------------------------------------------------------------------------- |
@@ -44,6 +48,7 @@
 | **访问策略**  | 需要        | HuJSON 编辑器（语法高亮、行号、自动换行）；校验草稿不落盘；**模拟**某用户或 `IP:端口` 会被哪些规则命中，并跳到对应行；实时结构大纲；常用片段插入；保存带 ETag 冲突保护 |
 | **账户**    | 需要        | 令牌配置/轮换、成员列表、访问密钥（新建 / 吊销）、tailnet 全局设置（审批、自动更新、HTTPS、流日志、密钥有效期）、Webhook |
 | **本机设置**  | 不需要       | 连接/断开、切换出口节点、宣告子网路由、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、自动更新、`whois` 反查         |
+| **面板设置**  | 不需要       | 面板自身：监听地址（仅本机 / 局域网）、端口、局域网访问口令、只读模式、默认主题、配置文件位置与启动命令                                    |
 
 ## 安装
 
@@ -64,12 +69,14 @@ pip install tailnet-panel
 浏览器会自动打开，`--no-open` 可关掉。启动信息大致是：
 
 ```
-  Tailnet Panel 1.0.0
+  Tailnet Panel 1.3.0
   --------------------------------------------------------
   dashboard   http://127.0.0.1:8724
+  listen      127.0.0.1:8724
   tailscale   C:\Program Files\Tailscale\tailscale.exe
   devices     15 (8 online)
   config      C:\Users\you\AppData\Roaming\TailnetPanel\config.json
+  settings    C:\Users\you\AppData\Roaming\TailnetPanel\panel.json
   --------------------------------------------------------
   Ctrl+C to stop
 ```
@@ -82,13 +89,51 @@ tailnet-panel --demo
 
 `--demo` 不碰你的 daemon、不碰配置文件、不联网，本仓库的所有截图就是这么做出来的（所以截图里没有真实设备名和 IP）。
 
-### Windows 单文件版
+### 桌面版（日常使用推荐）
+
+面板本身就是网页应用，所以桌面版只是给它套一个窗口：同一个服务进程，绑一个空闲的私有端口，用 Edge/Chrome 的**应用模式**窗口打开（没有地址栏和标签页，独立 profile，会记住窗口大小），关掉窗口进程就退出，不留后台服务。不需要任何新依赖。
+
+```bash
+pipx install tailnet-panel
+tailnet-panel-desktop          # 或 python -m tailnet_panel --desktop
+```
+
+想做成双击就能开的 `.exe`：
+
+```bash
+pip install pyinstaller        # 唯一需要额外装的依赖
+python packaging/build.py      # -> dist/Tailnet Panel.exe（约 9.5 MB，单文件、无控制台）
+```
+
+日志写在 `%APPDATA%\TailnetPanel\desktop.log`。图标由 `packaging/make_icon.py` 用纯 Python 光栅化 favicon 生成，不依赖任何图像库。
+
+> 桌面版默认「自动挑一个空闲端口」，避免和正在跑的命令行实例抢 8724。想固定端口，在「面板设置」里改，或加 `--port`。
+
+### Windows 单文件版（命令行）
 
 ```powershell
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
-# -> dist\tailnet-panel.exe   目标机器无需安装 Python
+# -> dist\tailnet-panel.exe   目标机器无需安装 Python，带控制台
 ```
+
+## 面板设置（平台自身的配置）
+
+除了 tailnet，面板自己也有一份配置，存在 `%APPDATA%\TailnetPanel\panel.json`（macOS/Linux 按同样规则放到用户目录）。它不碰你的 daemon，也不进 git：
+
+| 字段            | 说明                                                     |
+| ------------- | ------------------------------------------------------ |
+| `host`        | `127.0.0.1` 仅本机 / `0.0.0.0` 局域网可访问                        |
+| `port`        | 监听端口，`0` = 每次启动自动挑一个空闲端口                                 |
+| `allowLan`    | 由 `host` 推导：绑通配地址即为 true                                |
+| `accessKey`   | 局域网访问口令，绑 `0.0.0.0` 时自动生成（32 字符），远程客户端必须先输入            |
+| `readonly`    | 只读模式，保存后立即生效                                           |
+| `openBrowser` | 命令行启动时是否自动打开浏览器                                        |
+| `theme`       | 新浏览器首次打开时的默认主题（`auto` / `light` / `dark`）                |
+
+界面在侧栏「面板设置」，也可以直接编辑文件。**监听地址和端口改完要重启面板**，其余立即生效；页面会标出「待重启生效」并给出一行可复制的启动命令。命令行参数优先于这里的保存值（`--port` / `--host` 只影响本次运行）。
+
+绑 `0.0.0.0` 不等于裸奔：本机（`127.0.0.1` / `::1`）访问永远免口令，其他设备一律先过登录页，口令错就 401；口令用常量时间比较，且只能在本机页面看到、不接受从接口写入口令。
 
 ## 它怎么工作
 
@@ -114,8 +159,10 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | 令牌传输     | 只发往 `api.tailscale.com`，走 TLS，Basic 认证空密码                                     |
 | 只读模式     | `--readonly` 让所有写操作返回 `403 readonly`                                          |
 | 输入校验     | IP 参数先按 IP 字面量解析再交给子进程，全程不经过 shell                                            |
+| 局域网口令    | 绑 `0.0.0.0` 时自动生成访问口令：非回环客户端未持 cookie/header 一律 401，登录页自身 CSP 收紧到 `default-src 'none'` |
+| 面板设置     | 写设置要过 `X-Panel` + 同源校验，但**不受只读模式限制**（否则打开只读就再也关不掉了）              |
 
-一句话威胁模型：浏览器里的恶意网页，或同一台机器上的其他普通用户。上面几行都能挡住。如果你用 `--allow-lan` 把它挂到局域网上，风险自负 —— 参数本身会打印警告。
+一句话威胁模型：浏览器里的恶意网页，或同一台机器上的其他普通用户。上面几行都能挡住。把面板挂到局域网（`--allow-lan` 或「面板设置」里选局域网）之后，多了一层访问口令，同网段的人拿到口令前只能看到登录页 —— 但口令强度就等于你的口德，转给别人之前先重置。
 
 ## 远端设备管理（可选）
 
@@ -135,15 +182,16 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 
 ## 命令行参数
 
-| 参数                     | 默认          | 说明                                  |
-| ---------------------- | ----------- | ----------------------------------- |
-| `-p, --port`           | `8724`      | 端口（环境变量 `$TAILNET_PANEL_PORT`）      |
-| `--host`               | `127.0.0.1` | 绑定网卡（`$TAILNET_PANEL_HOST`）         |
+| 参数                     | 默认              | 说明                                             |
+| ---------------------- | --------------- | ---------------------------------------------- |
+| `-p, --port`           | `8724` 或设置文件里的值 | 端口，`0` = 自动挑一个空闲端口（环境变量 `$TAILNET_PANEL_PORT`）     |
+| `--host`               | `127.0.0.1` 或设置值 | 绑定网卡（`$TAILNET_PANEL_HOST`），`0.0.0.0` 需要口令      |
+| `--desktop`            | 关               | 交给桌面版：起服务 + 开独立窗口，等价于 `tailnet-panel-desktop` |
 | `--tailscale PATH`     | 自动探测        | 指定 `tailscale` 路径（`$TAILSCALE_EXE`） |
-| `--readonly`           | 关           | 拒绝所有写操作                             |
+| `--readonly` / `--no-readonly` | 关       | 拒绝所有写操作；保存的只读状态会作为默认值                     |
 | `--demo`               | 关           | 合成数据，不碰 daemon                      |
 | `--allow-lan`          | 关           | 绑定非回环地址时必须加                         |
-| `--open` / `--no-open` | 打开浏览器       |                                     |
+| `--open` / `--no-open` | 按设置文件       | 启动后是否打开浏览器                                 |
 | `--check`              | —           | 打印诊断信息；daemon 不可达时返回非 0             |
 | `-v`, `-vv`            | 关           | INFO / DEBUG 日志（DEBUG 会记录每个请求）      |
 
@@ -153,7 +201,10 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 
 | 方法                    | 路径                                | 用途                                        |
 | --------------------- | --------------------------------- | ----------------------------------------- |
-| `GET`                 | `/api/health`                     | 版本、demo/只读标记、解析到的二进制路径、配置路径               |
+| `GET`                 | `/api/health`                     | 版本、demo/只读标记、解析到的二进制路径、配置路径、面板监听状态          |
+| `GET`/`POST`          | `/api/app/settings`               | 面板自身配置（`panel.json`）：读、保存、返回「需重启」字段    |
+| `POST`                | `/api/app/key`                    | 重置局域网访问口令（仅本机，返回一次新口令）                        |
+| `POST`                | `/api/app/login`                  | 局域网客户端用口令换 cookie（`HttpOnly`、`SameSite=Strict`） |
 | `GET`                 | `/api/status?force=1`             | 归一化后的 `tailscale status`                  |
 | `GET`                 | `/api/netcheck`                   | 解析后的 `tailscale netcheck`（缓存 120 秒）       |
 | `GET`/`POST`          | `/api/local/prefs`                | 本机偏好读写（只改你提交的字段）                          |
@@ -177,9 +228,12 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 63 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 106 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
+python -m tailnet_panel.desktop --demo     # 桌面窗口形态
+python packaging/make_icon.py             # 改完 favicon 后重生成 icon.ico
+python packaging/build.py                 # 打 exe
 ruff check .                              # 可选，配置在 pyproject.toml
 ```
 
@@ -189,7 +243,9 @@ tailnet_panel/
   server.py        路由、静态资源、安全护栏
   tailscale.py     本机 daemon 访问 + 纯函数解析器（有测试）
   controlplane.py  api.tailscale.com 客户端（有测试）
-  config.py        用户配置、原子 0600 写入（有测试）
+  config.py        用户配置（令牌）、原子 0600 写入（有测试）
+  appconfig.py     面板自身配置 panel.json + 局域网口令策略（有测试）
+  desktop.py       桌面外壳：起服务 + 应用模式窗口 + 关窗退出
   errors.py        错误 → {code, hint, status}
   demo.py          演示用合成后端，截图也靠它
   web/             index.html + css/（设计 token）+ js/（ES 模块，无构建步骤）
@@ -203,6 +259,7 @@ tailnet_panel/
 - 设备 posture 条件只能读（通过 `attributes`），接口本身没有写入口。
 - 没做 Taildrop、文件传输、`tailscale serve/funnel`。
 - 需要支持这些子命令的 `tailscale`（1.30+）。
+- 桌面版依赖机器上已有的 Edge / Chrome / Chromium 家族浏览器（只用于开窗口）；一个都没有时退回系统默认浏览器。想完全自带的 WebView 需要装 `pywebview`，为了保持零依赖没有走这条。
 - 界面目前只有中文。
 
 ## 许可

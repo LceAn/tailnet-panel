@@ -3,6 +3,7 @@
 import { S, emit, on, hasToken } from "./state.js";
 import { loadHealth, loadAccount, loadSnapshot, loadDevices, invalidate } from "./data.js";
 import { esc, icon, toast, closeDrawer, closeModal } from "./ui.js";
+import { get } from "./api.js";
 
 import * as overview from "./views/overview.js";
 import * as devices from "./views/devices.js";
@@ -10,8 +11,9 @@ import * as network from "./views/network.js";
 import * as policy from "./views/policy.js";
 import * as account from "./views/account.js";
 import * as local from "./views/local.js";
+import * as settings from "./views/settings.js";
 
-const VIEWS = { overview, devices, network, policy, account, local };
+const VIEWS = { overview, devices, network, policy, account, local, settings };
 
 const NAV = [
   { id: "overview", label: "概览", icon: "grid" },
@@ -20,6 +22,7 @@ const NAV = [
   { id: "policy", label: "访问策略", icon: "shield", needToken: true },
   { id: "account", label: "账户", icon: "users" },
   { id: "local", label: "本机设置", icon: "laptop" },
+  { id: "settings", label: "面板设置", icon: "gear" },
 ];
 
 const viewEl = () => document.getElementById("view");
@@ -28,7 +31,7 @@ const viewEl = () => document.getElementById("view");
 export function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [name] = raw.split(/[/?]/);
-  const legacy = { health: "network", acl: "policy", settings: "local", dev: "devices" };
+  const legacy = { health: "network", acl: "policy", dev: "devices" };
   const id = VIEWS[raw] ? raw : VIEWS[name] ? name : legacy[name] || legacy[raw] || "overview";
   // Device ids are opaque tokens, but the deep link also accepts an IP address.
   const dev = raw.match(/dev=([A-Za-z0-9_.:-]+)/);
@@ -122,6 +125,16 @@ function applyTheme() {
   const dark = S.theme === "dark" || (S.theme === "auto"
     && window.matchMedia("(prefers-color-scheme: dark)").matches);
   btn.innerHTML = `${icon(dark ? "sun" : "moon", 15)}<span>${dark ? "浅色模式" : "深色模式"}</span>`;
+}
+
+/* The settings page owns the *default* theme; the sidebar button owns this
+   browser's override. Both end up here. */
+export function setTheme(name, { persist = false } = {}) {
+  S.theme = ["light", "dark", "auto"].includes(name) ? name : "auto";
+  if (persist || localStorage.getItem("tnp.theme")) {
+    localStorage.setItem("tnp.theme", S.theme);
+  }
+  applyTheme();
 }
 
 function cycleTheme() {
@@ -287,6 +300,17 @@ async function boot() {
     await loadSnapshot();
   } catch (err) {
     showBanner(err);
+  }
+  // A browser with no local override follows the panel's default theme.
+  if (!localStorage.getItem("tnp.theme")) {
+    try {
+      const panel = await get("/api/app/settings");
+      if (panel && panel.theme && !localStorage.getItem("tnp.theme")) {
+        S.theme = panel.theme;
+      }
+    } catch (err) {
+      /* settings are optional at boot */
+    }
   }
   applyTheme();
   paintNav();

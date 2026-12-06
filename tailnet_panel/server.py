@@ -18,17 +18,19 @@ locking (see :mod:`tailnet_panel.tailscale`).
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import logging
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__
+from . import __version__, appconfig
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
 
@@ -65,6 +67,21 @@ SECURITY_HEADERS = {
     ),
 }
 
+#: The login page needs inline script and nothing else, so it gets its own
+#: policy instead of inheriting the app's (the two would intersect and block it).
+LOGIN_CSP = (
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'none'"
+)
+
+COOKIE_NAME = "tp_key"
+COOKIE_MAX_AGE = 30 * 24 * 3600  # a month; the key itself does not expire
+
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{3,45}$")
 
 
@@ -98,11 +115,24 @@ class Runtime:
     """Everything the request handlers need, injected once at startup."""
 
     def __init__(self, backend: Any, controlplane: Any, *, host: str,
-                 readonly: bool = False, demo: bool = False) -> None:
+                 readonly: bool = False, demo: bool = False,
+                 settings: Optional[Dict[str, Any]] = None,
+                 access_key: str = "") -> None:
         self.backend = backend
         self.cp = controlplane
         self.readonly = readonly
         self.demo = demo
+        # Defaults come from the code, not from disk: a test or an embedder that
+        # does not pass settings must behave the same on every machine.
+        self.settings = (dict(settings) if settings is not None
+                         else appconfig.sanitize({}))
+        self.access_key = (access_key or self.settings.get("accessKey") or "").strip()
+        # A key is only enforced when the socket is reachable from outside this
+        # machine; on loopback there is nothing to authenticate against.
+        self.requires_key = (appconfig.needs_access_key(self.settings)
+                             and bool(self.access_key))
+        self.running_host = host
+        self.running_port = 0
         self.assets = static_assets()
         # Host allow-list defeats DNS rebinding: a hostile page cannot make the
         # browser send a request with one of these Host values.
@@ -113,6 +143,7 @@ class Runtime:
         # Host check cannot be useful there; turn it off instead of breaking it.
         self.any_host = host in ("0.0.0.0", "::")
         self.config_file = str(config_path())
+        self.settings_file = str(appconfig.settings_path())
 
     def health(self) -> Dict[str, Any]:
         info = self.backend.info()
@@ -122,6 +153,13 @@ class Runtime:
             "readonly": self.readonly,
             "config": {"path": self.config_file,
                        "configured": bool(self.cp.configured())},
+            "panel": {
+                "host": self.running_host,
+                "port": self.running_port,
+                "allowLan": bool(self.settings.get("allowLan")),
+                "needsKey": bool(self.requires_key),
+                "settingsPath": self.settings_file,
+            },
             "tailscale": info,
         }
 
@@ -133,6 +171,9 @@ class PanelServer(ThreadingHTTPServer):
     def __init__(self, address: Tuple[str, int], runtime: Runtime) -> None:
         self.runtime = runtime
         super().__init__(address, make_handler(runtime))
+        # ``port=0`` means "pick one"; the UI has to show what was actually bound.
+        runtime.running_host = self.server_address[0]
+        runtime.running_port = self.server_address[1]
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Clients that close a keep-alive socket early are not errors.
@@ -165,7 +206,10 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        overrides = {name.lower() for name in (extra or {})}
         for key, value in SECURITY_HEADERS.items():
+            if key.lower() in overrides:  # e.g. the login page's own CSP
+                continue
             self.send_header(key, value)
         for key, value in (extra or {}).items():
             self.send_header(key, value)
@@ -215,6 +259,16 @@ class BaseHandler(BaseHTTPRequestHandler):
             parsed = urlparse(origin)
         except ValueError:
             return False
+        if self.runtime.any_host:
+            # Bound to 0.0.0.0: any LAN name may legitimately appear in Host, so
+            # "same origin" is the strongest rule that still works — compare the
+            # origin against the Host header this very request carried.
+            host_header = (self.headers.get("Host") or "").strip()
+            if host_header.startswith("["):
+                host_only = host_header.split("]")[0].lstrip("[")
+            else:
+                host_only = host_header.split(":", 1)[0]
+            return bool(host_only) and (parsed.hostname or "").lower() == host_only.lower()
         return (parsed.hostname or "").lower() in self.runtime.allowed_hosts
 
     def require_write(self) -> bool:
@@ -232,6 +286,64 @@ class BaseHandler(BaseHTTPRequestHandler):
             self.fail(ReadOnlyError("只读模式：写操作已禁用"))
             return False
         return True
+
+    # ------------------------------------------------------- panel access gate
+    def client_is_local(self) -> bool:
+        """Requests from this machine never need the access key."""
+        address = (self.client_address or ("",))[0]
+        if address in ("127.0.0.1", "::1", ""):
+            return True
+        try:
+            return ipaddress.ip_address(address).is_loopback
+        except ValueError:
+            return False
+
+    def presented_key(self) -> str:
+        header = (self.headers.get("X-Panel-Key") or "").strip()
+        if header:
+            return header
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE_NAME:
+                return value.strip()
+        return ""
+
+    def key_ok(self) -> bool:
+        expected = self.runtime.access_key
+        if not expected:
+            return False  # fail closed: a gate with no key configured
+        return hmac.compare_digest(self.presented_key(), expected)
+
+    def authorized(self) -> bool:
+        if not self.runtime.requires_key:
+            return True
+        return self.client_is_local() or self.key_ok()
+
+    def panel_write(self) -> bool:
+        """Panel settings are writable even in read-only mode.
+
+        Read-only exists to protect the tailnet, not to lock the operator out of
+        turning it off again, so this checks provenance but not ``readonly``.
+        """
+        if not self.host_allowed():
+            self.send_json(403, {"error": "Host 头不在允许列表内", "code": "bad_host"})
+            return False
+        if not self.origin_allowed():
+            self.send_json(403, {"error": "跨站请求被拒绝", "code": "bad_origin"})
+            return False
+        if self.headers.get("X-Panel") != "1":
+            self.send_json(403, {"error": "缺少 X-Panel 请求头", "code": "missing_header"})
+            return False
+        if not self.authorized():
+            self.send_json(401, {"error": "需要面板访问口令", "code": "unauthorized"})
+            return False
+        return True
+
+    def send_login_page(self, note: str = "") -> None:
+        body = login_page(note).encode("utf-8")
+        self.send_payload(401, body, "text/html; charset=utf-8",
+                          extra={"Content-Security-Policy": LOGIN_CSP,
+                                 "Cache-Control": "no-store"})
 
     def read_body(self) -> Dict[str, Any]:
         try:
@@ -263,6 +375,11 @@ class BaseHandler(BaseHTTPRequestHandler):
         path = url.path
         query = parse_qs(url.query)
 
+        if not self.authorized():
+            if path in ("/", "/index.html"):
+                return self.send_login_page()
+            return self.send_json(401, {"error": "需要面板访问口令", "code": "unauthorized"})
+
         if path in ("/", "/index.html"):
             return self.send_asset("index.html")
         if path == "/favicon.ico":
@@ -272,6 +389,7 @@ class BaseHandler(BaseHTTPRequestHandler):
 
         routes: Dict[str, Callable[[], Any]] = {
             "/api/health": self.runtime.health,
+            "/api/app/settings": self.panel_settings_view,
             "/api/status": lambda: self.runtime.backend.snapshot(
                 force=query.get("force", ["0"])[0] == "1"),
             "/api/netcheck": self.runtime.backend.netcheck,
@@ -299,10 +417,30 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self.require_write():
-            return
         url = urlparse(self.path)
         path, query = url.path, parse_qs(url.query)
+
+        # Login has to run before the write gate: the caller has no key yet, and
+        # read-only mode must not make it impossible to get back in.
+        if path == "/api/app/login":
+            return self.handle_login()
+
+        # Panel settings are handled before the tailnet write gate on purpose:
+        # read-only protects the tailnet, and turning it off again must stay
+        # possible from the page that turned it on.
+        if path in ("/api/app/settings", "/api/app/key"):
+            if not self.panel_write():
+                return
+            try:
+                body = self.read_body()
+            except Exception as exc:  # noqa: BLE001
+                return self.fail(exc)
+            if path == "/api/app/settings":
+                return self.api(lambda: self.save_panel_settings(body))
+            return self.api(self.rotate_panel_key)
+
+        if not self.require_write():
+            return
         try:
             body = self.read_body()
         except Exception as exc:  # noqa: BLE001
@@ -386,6 +524,88 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
     # ---------------------------------------------------------------- handlers
+    def panel_settings_view(self, saved: bool = False) -> Dict[str, Any]:
+        settings = self.runtime.settings
+        lan_url = ""
+        if appconfig.is_wildcard(self.runtime.running_host):
+            address = local_lan_ip()
+            if address:
+                lan_url = "http://%s:%d" % (address, self.runtime.running_port)
+        view = appconfig.public_view(settings, reveal_key=self.client_is_local())
+        view.update({
+            "saved": saved,
+            "version": __version__,
+            "running": {"host": self.runtime.running_host,
+                        "port": self.runtime.running_port},
+            "restartRequired": appconfig.pending_restart(
+                settings, self.runtime.running_host, self.runtime.running_port),
+            "activeReadonly": self.runtime.readonly,
+            "activeNeedsKey": bool(self.runtime.requires_key),
+            "url": panel_url(self.runtime.running_host, self.runtime.running_port),
+            "lanUrl": lan_url,
+            "demo": self.runtime.demo,
+            "localClient": self.client_is_local(),
+        })
+        return view
+
+    def apply_panel_settings(self, settings: Dict[str, Any]) -> None:
+        """Push everything that can change without a restart into the runtime."""
+        self.runtime.settings = dict(settings)
+        self.runtime.readonly = bool(settings.get("readonly"))
+        self.runtime.access_key = str(settings.get("accessKey") or "")
+        self.runtime.requires_key = (appconfig.needs_access_key(settings)
+                                     and bool(self.runtime.access_key))
+
+    def save_panel_settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        # The key is never accepted from the body: it is generated locally so a
+        # compromised remote session cannot choose (or blank) the password.
+        accepted = {name: body[name] for name in appconfig.DEFAULTS
+                    if name in body and name != "accessKey"}
+        if not accepted:
+            # Nothing recognised (a client echoing the view back, for instance):
+            # report the current state instead of failing the request.
+            return self.panel_settings_view()
+        merged = dict(self.runtime.settings)
+        merged.update(accepted)
+        merged = appconfig.ensure_access_key(appconfig.sanitize(merged))
+        appconfig.save_settings(merged)
+        self.apply_panel_settings(merged)
+        LOG.info("panel settings saved — %s", appconfig.describe(merged))
+        return self.panel_settings_view(saved=True)
+
+    def rotate_panel_key(self) -> Dict[str, Any]:
+        if not self.client_is_local():
+            raise PanelError("访问口令只能在本机重置", code="forbidden", status=403)
+        settings = dict(self.runtime.settings)
+        settings["accessKey"] = appconfig.new_access_key()
+        settings = appconfig.sanitize(settings)
+        appconfig.save_settings(settings)
+        self.apply_panel_settings(settings)
+        LOG.info("panel access key rotated")
+        return {"ok": True, "accessKey": settings["accessKey"]}
+
+    def handle_login(self) -> None:
+        if not self.host_allowed():
+            return self.send_json(403, {"error": "Host 头不在允许列表内", "code": "bad_host"})
+        if not self.origin_allowed():
+            return self.send_json(403, {"error": "跨站请求被拒绝", "code": "bad_origin"})
+        if self.headers.get("X-Panel") != "1":
+            return self.send_json(403, {"error": "缺少 X-Panel 请求头", "code": "missing_header"})
+        try:
+            body = self.read_body()
+        except Exception as exc:  # noqa: BLE001
+            return self.fail(exc)
+        expected = self.runtime.access_key
+        if not expected:
+            return self.send_json(400, {"error": "面板未启用访问口令", "code": "no_key"})
+        if not hmac.compare_digest(str(body.get("key") or "").strip(), expected):
+            time.sleep(0.35)  # make guessing even duller than the entropy already is
+            return self.send_json(401, {"error": "口令不正确", "code": "unauthorized"})
+        cookie = ("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict"
+                  % (COOKIE_NAME, expected, COOKIE_MAX_AGE))
+        self.send_payload(200, b'{"ok": true}', "application/json; charset=utf-8",
+                          extra={"Set-Cookie": cookie})
+
     def send_asset(self, name: str) -> None:
         path = self.runtime.assets.get("/" + name)
         if path is None or not path.is_file():
@@ -443,6 +663,118 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not valid_ip(ip):
             raise PanelError("ip 参数不合法", code="bad_request", status=400)
         return self.runtime.backend.ping(ip)
+
+
+def local_lan_ip() -> str:
+    """This machine's best-guess LAN address, or "" when there is none.
+
+    Opening a UDP socket sends nothing; it only asks the routing table which
+    source address it would use for the default route.
+    """
+    import socket as _socket
+
+    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        address = sock.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+    return "" if address.startswith("127.") else address
+
+
+def panel_url(host: str, port: int) -> str:
+    """The URL a human should type for a server bound to ``host``."""
+    shown = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+    return "http://%s:%d" % (shown, port)
+
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>需要访问口令 · Tailnet Panel</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f6f8; --fg: #1b1d21; --muted: #6b7280;
+          --card: #fff; --line: #e3e6ea; --accent: #3b5bdb; --bad: #c92a2a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161a; --fg: #e8eaed; --muted: #9aa0a6; --card: #1c1f24;
+            --line: #2b3037; --accent: #6b8afd; --bad: #ff8787; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+         background: var(--bg); color: var(--fg);
+         font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  main { width: min(400px, 100%); background: var(--card); border: 1px solid var(--line);
+         border-radius: 14px; padding: 26px 24px 20px; }
+  .mark { width: 34px; height: 34px; border-radius: 9px; background: var(--accent);
+          display: grid; place-items: center; margin-bottom: 14px; }
+  h1 { margin: 0 0 6px; font-size: 17px; }
+  .sub { margin: 0 0 18px; color: var(--muted); font-size: 12.5px; }
+  label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+  input { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line);
+          background: var(--bg); color: var(--fg); font: inherit; font-family: ui-monospace, monospace; }
+  input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 1px; }
+  button { width: 100%; margin-top: 10px; padding: 9px 12px; border: 0; border-radius: 8px;
+           background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.06); }
+  .err { min-height: 17px; margin: 10px 0 0; color: var(--bad); font-size: 12px; }
+  .foot { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line);
+          color: var(--muted); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"
+         stroke-linecap="round"><circle cx="12" cy="12" r="2.2"/><circle cx="5" cy="6" r="1.8"/>
+      <circle cx="19" cy="6" r="1.8"/><circle cx="5" cy="18" r="1.8"/><circle cx="19" cy="18" r="1.8"/>
+      <path d="M10.3 10.4L6.4 7.4M13.7 10.4l3.9-3M10.3 13.6l-3.9 3M13.7 13.6l3.9 3"/></svg>
+  </div>
+  <h1>输入访问口令</h1>
+  <p class="sub">这个面板对局域网开放，需要口令才能进入。口令在本机「设置」页可以看到。</p>
+  <form id="f" autocomplete="on">
+    <label for="key">面板访问口令</label>
+    <input id="key" type="password" autocomplete="current-password" spellcheck="false"
+           placeholder="粘贴访问口令" autofocus>
+    <button type="submit">进入面板</button>
+  </form>
+  <p class="err" id="err">__NOTE__</p>
+  <p class="foot">只在本机用？把监听地址改回 127.0.0.1，就不需要口令了。</p>
+</main>
+<script>
+  const form = document.getElementById('f');
+  const err = document.getElementById('err');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    err.textContent = '';
+    const key = document.getElementById('key').value.trim();
+    if (!key) { err.textContent = '先填入口令'; return; }
+    try {
+      const res = await fetch('/api/app/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Panel': '1' },
+        body: JSON.stringify({ key })
+      });
+      if (res.ok) { location.replace('/'); return; }
+      const data = await res.json().catch(() => ({}));
+      err.textContent = data.error || '口令不正确';
+    } catch (failure) {
+      err.textContent = '连不上面板：' + failure.message;
+    }
+  });
+</script>
+</body>
+</html>
+"""
+
+
+def login_page(note: str = "") -> str:
+    """The page a non-local visitor sees until they present the access key."""
+    import html as _html
+    return LOGIN_HTML.replace("__NOTE__", _html.escape(note or ""))
 
 
 def make_handler(runtime: Runtime) -> type:

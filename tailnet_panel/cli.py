@@ -15,9 +15,9 @@ import socket
 import sys
 import threading
 import webbrowser
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from . import __version__
+from . import __version__, appconfig
 from .config import config_path
 from .controlplane import ControlPlane
 from .server import Runtime, create_server, static_assets
@@ -31,7 +31,9 @@ DEFAULT_HOST = "127.0.0.1"
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(settings: Optional[Dict[str, Any]] = None) -> argparse.ArgumentParser:
+    """Build the CLI. Saved panel settings provide the defaults, flags win."""
+    cfg = settings if settings is not None else appconfig.sanitize({})
     parser = argparse.ArgumentParser(
         prog="tailnet-panel",
         description="Local web dashboard for a Tailscale tailnet. "
@@ -46,24 +48,29 @@ def build_parser() -> argparse.ArgumentParser:
 """,
     )
     parser.add_argument("-p", "--port", type=int,
-                        default=int(os.environ.get(ENV_PORT, DEFAULT_PORT)),
-                        help="TCP port on loopback (default: %(default)s)")
-    parser.add_argument("--host", default=os.environ.get(ENV_HOST, DEFAULT_HOST),
-                        help="interface to bind (default: %(default)s)")
+                        default=int(os.environ.get(ENV_PORT) or cfg["port"]),
+                        help="TCP port to bind, 0 = pick a free one (default: %(default)s)")
+    parser.add_argument("--host", default=os.environ.get(ENV_HOST) or cfg["host"],
+                        help="interface to bind; 0.0.0.0 needs an access key (default: %(default)s)")
     parser.add_argument("--tailscale", metavar="PATH", default=None,
                         help="path to the tailscale executable")
-    parser.add_argument("--readonly", action="store_true",
-                        help="reject every write request")
+    parser.add_argument("--readonly", action=argparse.BooleanOptionalAction,
+                        default=bool(cfg["readonly"]),
+                        help="reject every write request (default: %(default)s)")
     parser.add_argument("--demo", action="store_true",
                         help="serve synthetic data instead of the local daemon")
-    parser.add_argument("--allow-lan", action="store_true",
-                        help="required together with a non-loopback --host")
+    parser.add_argument("--allow-lan", action="store_true", default=False,
+                        help="required together with a non-loopback --host "
+                             "(saved settings already count as consent)")
     parser.add_argument("--open", dest="open_browser", action="store_true",
-                        default=True, help="open the dashboard (default)")
+                        default=bool(cfg["openBrowser"]),
+                        help="open the dashboard on start (default: %(default)s)")
     parser.add_argument("--no-open", dest="open_browser", action="store_false",
                         help="do not open a browser window")
     parser.add_argument("--check", action="store_true",
                         help="print a diagnostic report and exit")
+    parser.add_argument("--desktop", action="store_true",
+                        help="open the dashboard in its own window (see tailnet-panel-desktop)")
     parser.add_argument("-v", "--verbose", action="count", default=0,
                         help="more logging (-vv for request logs)")
     parser.add_argument("--version", action="version",
@@ -97,7 +104,8 @@ def pick_backend(args: argparse.Namespace):
     return Tailscale(args.tailscale), ControlPlane()
 
 
-def doctor(args: argparse.Namespace) -> int:
+def doctor(args: argparse.Namespace,
+           settings: Optional[Dict[str, Any]] = None) -> int:
     backend, cp = pick_backend(args)
     report = backend.doctor()
     line = "-" * 58
@@ -118,31 +126,71 @@ def doctor(args: argparse.Namespace) -> int:
         if report.get("hint"):
             print("hint          %s" % report["hint"])
     print("api token     %s" % ("configured (…%s)" % cp.tail() if cp.configured() else "not set"))
+    cfg = settings if settings is not None else appconfig.load_settings()
+    print("panel         %s" % appconfig.describe(cfg))
+    print("settings file %s" % (cfg.get("_path") or appconfig.settings_path()))
     print("config file   %s" % config_path())
     print("web assets    %d" % len(static_assets()))
     print(line)
     return 0 if report.get("connected") or args.demo else 1
 
 
+def start_server(args: argparse.Namespace,
+                 settings: Dict[str, Any]) -> Tuple["PanelServer", Runtime]:
+    """Build the backend and bind the socket, without serving yet.
+
+    Split out so the desktop shell can own the event loop (it closes the server
+    when the window goes away) while every other startup detail stays in one
+    place.
+    """
+    backend, cp = pick_backend(args)
+    runtime = Runtime(backend, cp, host=args.host,
+                      readonly=settings["readonly"], demo=args.demo,
+                      settings=settings, access_key=settings["accessKey"])
+    server = create_server(runtime, args.host, args.port)
+    return server, runtime
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    saved = appconfig.load_settings()
+    args = build_parser(saved).parse_args(argv)
     configure_logging(args.verbose)
 
     if args.check:
-        return doctor(args)
+        return doctor(args, saved)
 
-    if not is_loopback(args.host) and not args.allow_lan:
+    if getattr(args, "desktop", False):
+        from .desktop import main as desktop_main
+        passthrough = [tok for tok in (argv if argv is not None else sys.argv[1:])
+                       if tok != "--desktop"]
+        return desktop_main(passthrough)
+
+    # Saved settings count as consent to listen on the LAN, because that is what
+    # the settings page asked for; a bare --host flag on the command line does
+    # not, and still needs --allow-lan.
+    if not is_loopback(args.host) and not (args.allow_lan or saved.get("allowLan")):
         print("refusing to bind %s: this panel can change network settings and may\n"
               "hold an API token. Add --allow-lan if you really mean to expose it."
               % args.host, file=sys.stderr)
         return 2
 
-    backend, cp = pick_backend(args)
-    runtime = Runtime(backend, cp, host=args.host,
-                      readonly=args.readonly, demo=args.demo)
+    # Flags override saved settings for this run; the one thing that has to
+    # survive a restart is a freshly generated access key, so it is written back.
+    settings = appconfig.sanitize({**saved, "host": args.host, "port": args.port,
+                                  "readonly": args.readonly,
+                                  "openBrowser": args.open_browser})
+    key_before = settings["accessKey"]
+    settings = appconfig.ensure_access_key(settings)
+    if settings["accessKey"] and settings["accessKey"] != key_before:
+        try:
+            appconfig.save_settings(settings)
+            print("generated an access key for LAN access — written to %s"
+                  % appconfig.settings_path(), file=sys.stderr)
+        except OSError as exc:
+            print("could not persist the access key: %s" % exc, file=sys.stderr)
 
     try:
-        server = create_server(runtime, args.host, args.port)
+        server, runtime = start_server(args, settings)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, 10048):
             print("port %d is already in use — try --port %d"
@@ -154,27 +202,34 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("cannot start server: %s" % exc, file=sys.stderr)
         return 2
 
-    port = server.server_address[1]
+    port = runtime.running_port
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = "http://%s:%d" % (display_host, port)
 
-    info = backend.info()
+    info = runtime.backend.info()
     counts = ""
     try:
-        snapshot = backend.snapshot(force=True)
+        snapshot = runtime.backend.snapshot(force=True)
         counts = "%d (%d online)" % (len(snapshot["peers"]),
                                      sum(1 for p in snapshot["peers"] if p["online"]))
     except Exception as exc:  # noqa: BLE001 - the panel still works read-wise
         counts = "unavailable — %s" % getattr(exc, "message", exc)
 
+    listen = "%s:%d" % (args.host, port)
+    lan = runtime.requires_key
     print("")
     print("  Tailnet Panel %s%s" % (__version__, "  [demo data]" if args.demo else ""))
     print("  " + "-" * 56)
     print("  dashboard   %s" % url)
+    print("  listen      %s%s" % (listen, "  (LAN)" if lan else ""))
+    if lan:
+        print("  access key  %s" % runtime.access_key)
+        print("              non-local clients need this; also stored in panel.json")
     print("  tailscale   %s" % info.get("exe"))
     print("  devices     %s" % counts)
     print("  config      %s" % config_path())
-    if args.readonly:
+    print("  settings    %s" % appconfig.settings_path())
+    if runtime.readonly:
         print("  mode        read-only")
     print("  " + "-" * 56)
     print("  Ctrl+C to stop")

@@ -45,6 +45,7 @@ result is a page you keep open, not an app you launch.
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Token setup/rotation, members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
+| **面板设置 / Panel settings** | no | The panel itself: bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, config file location and a copyable start command |
 
 The UI ships in Chinese; the code, CLI and docs are in English. Adding a locale
 switch is on the roadmap — the strings all live in one file, so it is a small
@@ -70,12 +71,14 @@ The browser opens automatically; `--no-open` suppresses that. On first run you
 get something like:
 
 ```
-  Tailnet Panel 1.0.0
+  Tailnet Panel 1.3.0
   --------------------------------------------------------
   dashboard   http://127.0.0.1:8724
+  listen      127.0.0.1:8724
   tailscale   /usr/bin/tailscale
   devices     15 (8 online)
   config      /home/you/.config/tailnet-panel/config.json
+  settings    /home/you/.config/tailnet-panel/panel.json
   --------------------------------------------------------
   Ctrl+C to stop
 ```
@@ -89,13 +92,67 @@ tailnet-panel --demo
 `--demo` never touches your daemon, your config file or the network, and it is
 what the screenshots in this README are generated from.
 
+### Desktop build (the way to actually use it)
+
+The panel *is* a web app, so the desktop build is just a window wrapped around
+one: the same server process, on a free private port, opened with Edge/Chrome in
+**app mode** — no address bar, no tabs, its own profile, so window size is
+remembered. Closing the window ends the process; nothing keeps listening in the
+background. No new dependencies.
+
+```bash
+pipx install tailnet-panel
+tailnet-panel-desktop          # or: python -m tailnet_panel --desktop
+```
+
+Want a double-clickable `.exe` instead:
+
+```bash
+pip install pyinstaller        # the only extra dependency
+python packaging/build.py      # -> dist/Tailnet Panel.exe  (~9.5 MB, one file, no console)
+```
+
+Logs go to `%APPDATA%\TailnetPanel\desktop.log`. The icon is rasterised and
+packed into an `.ico` by `packaging/make_icon.py` in pure Python, no imaging
+library involved.
+
+> The desktop build picks a free port on purpose, so it never fights a
+> command-line instance over 8724. Pin the port in **面板设置** or pass `--port`.
+
 ### Windows standalone build
 
 ```powershell
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
-# -> dist\tailnet-panel.exe   (no Python needed on the target machine)
+# -> dist\tailnet-panel.exe   (no Python needed on the target machine, keeps a console)
 ```
+
+## Panel settings (the panel's own config)
+
+Separate from your tailnet, the panel keeps its own settings in
+`%APPDATA%\TailnetPanel\panel.json` (same rule on macOS/Linux, under the user
+config dir). It never touches your daemon and never goes into git:
+
+| Field | Meaning |
+| --- | --- |
+| `host` | `127.0.0.1` local only / `0.0.0.0` reachable from the LAN |
+| `port` | listen port; `0` = pick a free port on every start |
+| `allowLan` | derived from `host`: binding a wildcard address sets it |
+| `accessKey` | LAN password, generated automatically (32 chars) when binding `0.0.0.0`; remote clients must present it first |
+| `readonly` | read-only mode, effective immediately |
+| `openBrowser` | whether a CLI start should open the browser |
+| `theme` | default theme for a fresh browser (`auto` / `light` / `dark`) |
+
+The UI for it is the 面板设置 page in the sidebar; the file is plain JSON, so
+hand-editing works too. **`host` and `port` need a restart**, everything else is
+immediate — the page flags the restart-only fields and hands you a copyable start
+command. CLI flags beat the saved file (`--port` / `--host` apply to that run
+only).
+
+Binding `0.0.0.0` does not mean open season: loopback clients (`127.0.0.1` /
+`::1`) never need a password, every other device gets a login page first and a
+wrong key is a 401. Comparison is constant-time, the key is only ever shown on the
+local machine, and the API refuses to accept a new key from the network.
 
 ## Screenshots
 
@@ -108,9 +165,9 @@ given user or `IP:port` through, and only then writes — with an `If-Match` gua
 | --- | --- |
 | ![Account](docs/screenshots/account.png) | ![Network](docs/screenshots/network.png) |
 
-| This machine | |
+| This machine | Panel settings |
 | --- | --- |
-| ![Local](docs/screenshots/local.png) | |
+| ![Local](docs/screenshots/local.png) | ![Panel settings](docs/screenshots/settings.png) |
 
 ## How it works
 
@@ -132,7 +189,7 @@ devices. So:
 
 | Control | Behaviour |
 | --- | --- |
-| Bind address | `127.0.0.1` only. A non-loopback `--host` refuses to start unless you also pass `--allow-lan` |
+| Bind address | `127.0.0.1` by default. A non-loopback `--host` refuses to start unless you also pass `--allow-lan` (a saved LAN setting counts as consent) |
 | `Host` header check | Requests whose `Host` is not loopback/localhost are rejected — this is what stops DNS-rebinding attacks against a local server |
 | Write guard | Every `POST`/`DELETE` needs the `X-Panel: 1` header *and* a same-origin `Origin`. Cross-site forms and `no-cors` fetches cannot produce either |
 | CSP | `default-src 'self'` with no external origins, so the page cannot load or beacon anything out |
@@ -140,11 +197,14 @@ devices. So:
 | Token in transit | Only ever sent to `api.tailscale.com` over TLS, as HTTP Basic with an empty password |
 | Read-only mode | `--readonly` rejects every write with `403 readonly` |
 | Input validation | IP arguments are parsed as IP literals before being passed to a subprocess, and no shell is involved anywhere |
+| LAN access key | Binding `0.0.0.0` generates a key: non-loopback clients without the cookie/header get a 401, and the login page itself is served under `default-src 'none'` |
+| Panel settings | Writing them needs `X-Panel` + a same-origin `Origin`, but is **exempt from read-only mode** — otherwise turning read-only on would be a one-way door |
 
 Threat model, in one line: a malicious web page in your browser, or another
-unprivileged local user. Both are covered by the rows above. If you expose the
-panel on a LAN, you are on your own — `--allow-lan` prints a warning for a
-reason.
+unprivileged local user. Both are covered by the rows above. Exposing the panel on
+a LAN (via `--allow-lan` or 面板设置) adds a password in front of it: a neighbour on
+the same subnet sees the login page until they know it. Key strength is your
+choice — rotate it before you hand the URL to anyone.
 
 ## Managing remote devices (optional)
 
@@ -169,13 +229,14 @@ Nothing is written to disk until that check passes.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `-p, --port` | `8724` | port on the bind address (`$TAILNET_PANEL_PORT`) |
-| `--host` | `127.0.0.1` | interface to bind (`$TAILNET_PANEL_HOST`) |
+| `-p, --port` | `8724` or the saved value | port on the bind address; `0` = pick a free port (`$TAILNET_PANEL_PORT`) |
+| `--host` | `127.0.0.1` or the saved value | interface to bind (`$TAILNET_PANEL_HOST`); `0.0.0.0` needs the access key |
+| `--desktop` | off | hand over to the desktop build: start the server and open its own window (same as `tailnet-panel-desktop`) |
 | `--tailscale PATH` | auto | explicit path to the `tailscale` binary (`$TAILSCALE_EXE`) |
-| `--readonly` | off | reject all writes |
+| `--readonly` / `--no-readonly` | off | reject all writes; the saved read-only switch is the default |
 | `--demo` | off | synthetic data, no daemon access |
 | `--allow-lan` | off | required with a non-loopback `--host` |
-| `--open` / `--no-open` | open | browser launch |
+| `--open` / `--no-open` | saved setting | browser launch |
 | `--check` | — | print a diagnostic report and exit non-zero if the daemon is unreachable |
 | `-v`, `-vv` | off | INFO / DEBUG logging (DEBUG logs every request) |
 
@@ -185,7 +246,10 @@ All responses are JSON. Writes need `X-Panel: 1`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/health` | version, demo/readonly flags, resolved binary, config path |
+| `GET` | `/api/health` | version, demo/readonly flags, resolved binary, config path, panel listen state |
+| `GET`/`POST` | `/api/app/settings` | the panel's own config (`panel.json`): read, save, plus which fields need a restart |
+| `POST` | `/api/app/key` | rotate the LAN access key (local clients only; the new key is returned once) |
+| `POST` | `/api/app/login` | exchange the key for a cookie from a LAN client (`HttpOnly`, `SameSite=Strict`) |
 | `GET` | `/api/status?force=1` | normalised `tailscale status` |
 | `GET` | `/api/netcheck` | parsed `tailscale netcheck` (cached 120 s) |
 | `GET` | `/api/local/prefs` | local connection preferences |
@@ -209,9 +273,12 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 63 tests, no deps, no network
+python -m unittest discover -s tests -v          # 106 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
+python -m tailnet_panel.desktop --demo     # the desktop window, same data
+python packaging/make_icon.py             # regenerate icon.ico after editing the favicon
+python packaging/build.py                 # build the exe
 ruff check .                              # optional, config in pyproject.toml
 ```
 
@@ -221,7 +288,9 @@ tailnet_panel/
   server.py        routing, static assets, security guard rails
   tailscale.py     local daemon access + pure parsers (tested)
   controlplane.py  api.tailscale.com client (tested)
-  config.py        per-user config, atomic 0600 writes (tested)
+  config.py        per-user token config, atomic 0600 writes (tested)
+  appconfig.py     panel.json + LAN access-key policy (tested)
+  desktop.py       desktop shell: server + app-mode window, exits with the window
   errors.py        error -> {code, hint, status} mapping
   demo.py          synthetic backends for --demo and screenshots
   web/             index.html + css/ (design tokens) + js/ (ES modules, no build step)
@@ -240,6 +309,10 @@ the relevant backend class, and a case in `tests/test_server.py`.
   is safe to wrap from a local panel.
 * Taildrop, file transfer and `tailscale serve/funnel` are not exposed.
 * Requires a `tailscale` binary that speaks the documented subcommands (1.30+).
+* The desktop window needs an Edge/Chrome/Chromium-family browser on the machine
+  (it is only used to draw the window); without one it falls back to the default
+  browser. Bundling a real WebView would mean `pywebview`, which we skipped to stay
+  dependency-free.
 * The UI is Chinese-only for now.
 
 ## License
