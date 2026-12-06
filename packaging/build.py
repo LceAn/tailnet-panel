@@ -135,7 +135,13 @@ def main() -> int:
         print("build finished but %s is missing" % target, file=sys.stderr)
         return 1
     if target.is_dir():
-        freed = prune_native(target)
+        try:
+            freed = prune_native(target)
+        except OSError as exc:
+            # The build is already complete and runnable; a file that cannot be
+            # deleted makes it bigger, not broken.
+            freed = 0
+            print("\nprune skipped (%s) — the build still runs, just larger" % exc)
         if freed:
             print("\npruned %.0f MB of Qt the frozen app cannot load" % (freed / (1024 * 1024)))
         size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
