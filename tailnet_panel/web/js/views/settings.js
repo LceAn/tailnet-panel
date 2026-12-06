@@ -7,7 +7,7 @@
 
 import { S, emit } from "../state.js";
 import { get, post } from "../api.js";
-import { esc, icon, toast, copy, switchHtml, confirmDialog } from "../ui.js";
+import { esc, icon, toast, copy, switchHtml, confirmDialog, prettyPath } from "../ui.js";
 import { setTheme } from "../app.js";
 
 export const meta = {
@@ -145,6 +145,11 @@ function paint(root) {
                 <div class="dsc">命令行启动后自动打开面板（桌面版由窗口自己处理）</div></div>
               ${switchHtml("setOpenBrowser", Boolean(panel.openBrowser))}
             </div>
+            <div class="rowline">
+              <div class="grow"><div class="lb">检查更新</div>
+                <div class="dsc">向 GitHub 问一次最新版本号（唯一一次对外请求，6 小时一次）</div></div>
+              ${switchHtml("setCheckUpdates", panel.checkUpdates !== false)}
+            </div>
           </div>
 
           <div class="rowline" style="margin-top:4px">
@@ -190,6 +195,7 @@ function paint(root) {
         <div class="card-head">
           <div class="grow"><h2>${icon("info", 14)} 关于</h2>
             <p>文件都在用户目录里，升级不会覆盖</p></div>
+          <a class="btn sm ghost" href="#/about">${icon("chevron", 12)} 版本与更新</a>
         </div>
         <div class="card-body">
           <dl class="kv">
@@ -222,14 +228,7 @@ function paint(root) {
 }
 
 /* Paths are long and the home directory says who you are; both are noise in a
-   settings list. Show "~\AppData\Roaming\TailnetPanel\panel.json" instead. */
-function prettyPath(value) {
-  if (!value) return "—";
-  return String(value)
-    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, "~")
-    .replace(/^\/Users\/[^/]+/, "~")
-    .replace(/^\/home\/[^/]+/, "~");
-}
+   settings list. prettyPath() keeps "~\AppData\Roaming\…" instead. */
 
 function hostHint(host) {
   return host === "0.0.0.0"
@@ -253,7 +252,7 @@ function bind(root) {
     const el = root.querySelector(sel);
     if (el) el.addEventListener("input", mark);
   });
-  ["#setReadonly", "#setOpenBrowser"].forEach((sel) => {
+  ["#setReadonly", "#setOpenBrowser", "#setCheckUpdates"].forEach((sel) => {
     const sw = root.querySelector(sel);
     if (!sw) return;
     sw.addEventListener("click", () => {
@@ -285,6 +284,7 @@ function payload(root) {
     port: Number(root.querySelector("#setPort").value || 0),
     readonly: root.querySelector("#setReadonly").getAttribute("aria-checked") === "true",
     openBrowser: root.querySelector("#setOpenBrowser").getAttribute("aria-checked") === "true",
+    checkUpdates: root.querySelector("#setCheckUpdates").getAttribute("aria-checked") === "true",
     theme: root.querySelector("#setTheme").value,
   };
 }
@@ -296,6 +296,7 @@ function isDirty(root) {
     || draft.port !== Number(panel.port || 0)
     || draft.readonly !== Boolean(panel.readonly)
     || draft.openBrowser !== Boolean(panel.openBrowser)
+    || draft.checkUpdates !== (panel.checkUpdates !== false)
     || draft.theme !== panel.theme;
 }
 

@@ -286,6 +286,20 @@ tr:hover .acts, .acts:focus-within { opacity: 1; }
 .banner .bh { color: color-mix(in srgb, var(--bad) 70%, var(--muted)); margin-top: 2px; }
 .banner button { margin-left: auto; }
 
+/* An available update is good news, so it borrows the accent colour instead of
+   the error red. The buttons sit together, so the group takes the auto margin. */
+.banner.update {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.banner.update .bh { color: color-mix(in srgb, var(--accent) 55%, var(--muted)); }
+.banner.update .inline-form { margin-left: auto; }
+.banner.update button { margin-left: 0; }
+
+/* Buttons are also links when they point outside the app. */
+a.btn { text-decoration: none; }
+
 /* ---------------------------------------------------------------- palette */
 .palette {
   position: fixed; z-index: 70; left: 50%; top: 12vh;

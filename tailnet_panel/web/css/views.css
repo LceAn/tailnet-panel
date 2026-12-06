@@ -380,3 +380,47 @@
    spin the icon instead of leaving a frozen "重启" button behind. */
 .ic-spin { flex: 0 0 auto; display: inline-flex; animation: spin 0.9s linear infinite; }
 .ic-spin.static { animation: none; }
+
+/* 关于 ------------------------------------------------------------------- */
+/* The update card is the only place with prose of unknown length, so the notes
+   scroll inside a fixed box instead of pushing the page around. */
+.upd-head { display: flex; align-items: baseline; gap: 10px; }
+.upd-tag {
+  display: flex; align-items: baseline; gap: 8px;
+  font-family: var(--mono); font-size: 14.5px; font-weight: 650;
+}
+.upd-notes {
+  margin: 10px 0 0; padding: 10px 12px; max-height: 186px; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: 9px; font: 11.5px/1.65 var(--mono); color: var(--text-2);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.upd-assets { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.upd-asset {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border: 1px solid var(--border-soft); border-radius: 9px;
+  background: var(--surface-2); color: var(--text); text-decoration: none;
+}
+.upd-asset:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.upd-asset > .ic:first-child { color: var(--accent); }
+.upd-asset .grow { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.upd-asset .grow b { font-size: 12px; font-weight: 600; }
+.upd-asset .grow .mono {
+  font-size: 10.5px; color: var(--muted-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Link lists, used by 关于 for outward links and for the "made of" list. */
+.linklist { display: flex; flex-direction: column; }
+.linkrow {
+  display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text); text-decoration: none; font-size: 12.5px;
+}
+.linkrow:last-child { border-bottom: 0; }
+.linkrow > .ic:first-child { color: var(--muted); }
+.linkrow > .ic:last-child { color: var(--muted-2); }
+.linkrow .grow { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.linkrow b { font-weight: 600; }
+.linkrow a:hover, a.linkrow:hover { background: var(--surface-2); }
+.linkrow.static:hover { background: transparent; }

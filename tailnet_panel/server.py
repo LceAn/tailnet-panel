@@ -22,6 +22,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import platform
 import re
 import sys
 import time
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, appconfig
+from . import __version__, appconfig, update
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
 
@@ -117,7 +118,8 @@ class Runtime:
     def __init__(self, backend: Any, controlplane: Any, *, host: str,
                  readonly: bool = False, demo: bool = False,
                  settings: Optional[Dict[str, Any]] = None,
-                 access_key: str = "") -> None:
+                 access_key: str = "",
+                 updates: Optional[update.UpdateChecker] = None) -> None:
         self.backend = backend
         self.cp = controlplane
         self.readonly = readonly
@@ -133,6 +135,9 @@ class Runtime:
                              and bool(self.access_key))
         self.running_host = host
         self.running_port = 0
+        self.started = time.time()
+        # Injectable so tests can answer "a release exists" without the network.
+        self.updates = updates or update.UpdateChecker(__version__)
         self.assets = static_assets()
         self.allowed_hosts: set = set()
         self.any_host = False
@@ -157,6 +162,13 @@ class Runtime:
         if host and not self.any_host:
             hosts.add(host.lower())
         self.allowed_hosts = hosts
+
+    def lan_url(self) -> str:
+        """The URL another device on this network would open, or ""."""
+        if not appconfig.is_wildcard(self.running_host):
+            return ""
+        address = local_lan_ip()
+        return "http://%s:%d" % (address, self.running_port) if address else ""
 
     def health(self) -> Dict[str, Any]:
         info = self.backend.info()
@@ -403,6 +415,8 @@ class BaseHandler(BaseHTTPRequestHandler):
         routes: Dict[str, Callable[[], Any]] = {
             "/api/health": self.runtime.health,
             "/api/app/settings": self.panel_settings_view,
+            "/api/app/about": self.about_view,
+            "/api/app/update": lambda: self.update_check(query),
             "/api/status": lambda: self.runtime.backend.snapshot(
                 force=query.get("force", ["0"])[0] == "1"),
             "/api/netcheck": self.runtime.backend.netcheck,
@@ -541,11 +555,6 @@ class BaseHandler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------------- handlers
     def panel_settings_view(self, saved: bool = False) -> Dict[str, Any]:
         settings = self.runtime.settings
-        lan_url = ""
-        if appconfig.is_wildcard(self.runtime.running_host):
-            address = local_lan_ip()
-            if address:
-                lan_url = "http://%s:%d" % (address, self.runtime.running_port)
         view = appconfig.public_view(settings, reveal_key=self.client_is_local())
         view.update({
             "saved": saved,
@@ -560,11 +569,71 @@ class BaseHandler(BaseHTTPRequestHandler):
             "activeReadonly": self.runtime.readonly,
             "activeNeedsKey": bool(self.runtime.requires_key),
             "url": panel_url(self.runtime.running_host, self.runtime.running_port),
-            "lanUrl": lan_url,
+            "lanUrl": self.runtime.lan_url(),
             "demo": self.runtime.demo,
             "localClient": self.client_is_local(),
         })
         return view
+
+    def about_view(self) -> Dict[str, Any]:
+        """Everything the 关于 page shows, in one request.
+
+        It never hits the network: ``update`` is whatever the checker already
+        knows (the boot check normally got there first), so opening the page is
+        instant even with no internet.
+        """
+        try:
+            tailscale = self.runtime.backend.info() or {}
+        except Exception:  # noqa: BLE001 - the page must render without a daemon
+            tailscale = {}
+        return {
+            "version": __version__,
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            # PyInstaller sets sys.frozen; it decides how the app was installed.
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "demo": self.runtime.demo,
+            "readonly": self.runtime.readonly,
+            "uptime": int(time.time() - self.runtime.started),
+            "running": {"host": self.runtime.running_host,
+                        "port": self.runtime.running_port},
+            "url": panel_url(self.runtime.running_host, self.runtime.running_port),
+            "lanUrl": self.runtime.lan_url(),
+            "localClient": self.client_is_local(),
+            "paths": {
+                "config": self.runtime.config_file,
+                "settings": self.runtime.settings_file,
+                "web": str(WEB_DIR),
+            },
+            "tailscale": tailscale,
+            "update": self.runtime.updates.cached(),
+            "updateEnabled": bool(self.runtime.settings.get("checkUpdates", True)),
+            "links": {
+                "repository": update.REPOSITORY,
+                "releases": update.RELEASES_PAGE,
+                "issues": update.ISSUES_PAGE,
+                "license": update.LICENSE_PAGE,
+                "tailscale": "https://tailscale.com/kb/",
+            },
+        }
+
+    def update_check(self, query: Dict[str, list]) -> Dict[str, Any]:
+        """Answer with the release the checker knows, or go ask GitHub."""
+        if not self.runtime.settings.get("checkUpdates", True):
+            return {
+                "ok": False,
+                "disabled": True,
+                "current": __version__,
+                "error": "更新检查已在「面板设置」里关闭",
+                "url": update.RELEASES_PAGE,
+                "assets": [],
+                "newer": False,
+                "checkedAt": "",
+                "cached": False,
+            }
+        force = query.get("force", ["0"])[0] == "1"
+        return self.runtime.updates.check(force=force)
 
     def apply_panel_settings(self, settings: Dict[str, Any]) -> None:
         """Push everything that can change without a restart into the runtime."""

@@ -33,6 +33,8 @@ const PATHS = {
   link: "M10 13.5a3.5 3.5 0 0 0 5 0l3-3a3.5 3.5 0 0 0-5-5l-1.2 1.2M14 10.5a3.5 3.5 0 0 0-5 0l-3 3a3.5 3.5 0 0 0 5 5l1.2-1.2",
   gear: "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.54a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1",
   wrap: "M4 5.5h16M4 11h12M4 16.5h7M16 16.5h1.5a2.5 2.5 0 0 0 0-5H15M16.5 14l-2 2.5 2 2.5",
+  download: "M12 3.5v11M7.5 10l4.5 4.5L16.5 10M4.5 19.5h15",
+  spark: "M12 3.5l2.2 5.1 5.5.5-4.2 3.6 1.3 5.4L12 15.2l-4.8 2.9 1.3-5.4L4.3 9.1l5.5-.5z",
 };
 
 const FILLED = new Set(["play", "bolt"]);
@@ -49,6 +51,16 @@ export function esc(value) {
   return String(value == null ? "" : value)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/* Paths are long and the home directory says who you are; both are noise in a
+   list. "C:\Users\me\AppData\…" becomes "~\AppData\…". */
+export function prettyPath(value) {
+  if (!value) return "—";
+  return String(value)
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, "~")
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^\/home\/[^/]+/, "~");
 }
 
 /* ------------------------------------------------------------------ numbers */

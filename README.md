@@ -31,8 +31,10 @@ result is a page you keep open, not an app you launch.
 * **No login, no token** for everything that matters — device list, IPs, direct
   vs relayed paths, per-peer latency, key expiry, DERP health.
 * **No telemetry.** The server binds to `127.0.0.1` and only ever talks to the
-  local daemon. Remote device administration is opt-in and is the only code path
-  that can reach the internet.
+  local daemon. Two opt-in paths reach the internet: remote device administration
+  (after you paste an API token) and **one `GET` for the latest release** — a
+  public document, nothing about your machine, at most every 6 hours, switchable
+  off in 面板设置.
 * **Zero dependencies.** Standard library only, one process, one folder.
 
 ## What you get
@@ -45,7 +47,8 @@ result is a page you keep open, not an app you launch.
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Token setup/rotation, members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
-| **面板设置 / Panel settings** | no | The panel itself: bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, config file location and a copyable start command |
+| **面板设置 / Panel settings** | no | The panel itself: bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
+| **关于 / About** | no | Version and install shape, Python and platform, uptime, where `config.json` / `panel.json` live, the Tailscale client it found, a copyable diagnostic block; the update check (release notes, assets with sizes, 忽略 this version) and project links |
 
 The UI ships in Chinese; the code, CLI and docs are in English. Adding a locale
 switch is on the roadmap — the strings all live in one file, so it is a small
@@ -172,6 +175,7 @@ config dir). It never touches your daemon and never goes into git:
 | `readonly` | read-only mode, effective immediately |
 | `openBrowser` | whether a CLI start should open the browser |
 | `theme` | default theme for a fresh browser (`auto` / `light` / `dark`) |
+| `checkUpdates` | ask GitHub for the latest release after start (on by default; off means no request at all) |
 
 The UI for it is the 面板设置 page in the sidebar; the file is plain JSON, so
 hand-editing works too. `readonly` and `theme` take effect on save; **`host` and
@@ -204,6 +208,16 @@ given user or `IP:port` through, and only then writes — with an `If-Match` gua
 | This machine | Panel settings |
 | --- | --- |
 | ![Local](docs/screenshots/local.png) | ![Panel settings](docs/screenshots/settings.png) |
+
+关于 shows what is installed, where its files are, and whether a newer release
+exists — the release notes and the assets open from there, and a version you do
+not care about can be silenced for good:
+
+![About](docs/screenshots/about.png)
+
+The check is one `GET` of the public releases document after start, cached for
+six hours, off with a switch in 面板设置. A machine with no route to GitHub just
+gets a sentence in the card; the panel never waits on it.
 
 ## How it works
 
@@ -286,6 +300,8 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `GET`/`POST` | `/api/app/settings` | the panel's own config (`panel.json`): read, save, plus which fields need a restart |
 | `POST` | `/api/app/key` | rotate the LAN access key (local clients only; the new key is returned once) |
 | `POST` | `/api/app/restart` | apply a new bind address/port: answers with the target, then rebinds in place (falls back on failure) |
+| `GET` | `/api/app/about` | version, Python/platform, uptime, paths, links (never touches the network) |
+| `GET` | `/api/app/update?force=1` | latest release: whether it is newer, notes, assets (cached 6 h) |
 | `POST` | `/api/app/login` | exchange the key for a cookie from a LAN client (`HttpOnly`, `SameSite=Strict`) |
 | `GET` | `/api/status?force=1` | normalised `tailscale status` |
 | `GET` | `/api/netcheck` | parsed `tailscale netcheck` (cached 120 s) |
@@ -310,7 +326,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 136 tests, no deps, no network
+python -m unittest discover -s tests -v          # 165 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data

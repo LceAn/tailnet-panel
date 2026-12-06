@@ -1,8 +1,8 @@
 /* App shell: routing, navigation, theme, command palette, global banner. */
 
 import { S, emit, on, hasToken } from "./state.js";
-import { loadHealth, loadAccount, loadSnapshot, loadDevices, invalidate } from "./data.js";
-import { esc, icon, toast, closeDrawer, closeModal } from "./ui.js";
+import { loadHealth, loadAccount, loadSnapshot, loadDevices, loadUpdate, invalidate } from "./data.js";
+import { esc, icon, toast, closeDrawer, closeModal, relTime } from "./ui.js";
 import { get } from "./api.js";
 
 import * as overview from "./views/overview.js";
@@ -12,8 +12,9 @@ import * as policy from "./views/policy.js";
 import * as account from "./views/account.js";
 import * as local from "./views/local.js";
 import * as settings from "./views/settings.js";
+import * as about from "./views/about.js";
 
-const VIEWS = { overview, devices, network, policy, account, local, settings };
+const VIEWS = { overview, devices, network, policy, account, local, settings, about };
 
 const NAV = [
   { id: "overview", label: "概览", icon: "grid" },
@@ -23,6 +24,7 @@ const NAV = [
   { id: "account", label: "账户", icon: "users" },
   { id: "local", label: "本机设置", icon: "laptop" },
   { id: "settings", label: "面板设置", icon: "gear" },
+  { id: "about", label: "关于", icon: "info" },
 ];
 
 const viewEl = () => document.getElementById("view");
@@ -104,6 +106,10 @@ function paintNav() {
   const bits = [];
   if (health.demo) bits.push(`<span class="pill acc">演示数据</span>`);
   if (health.readonly) bits.push(`<span class="pill warn">只读</span>`);
+  const info = S.update;
+  if (info && info.ok && info.newer && skipped() !== info.tag) {
+    bits.push(`<span class="pill acc" title="有新版本 ${esc(info.tag)}">可更新</span>`);
+  }
   bits.push(`<span class="dot"></span><span>v${esc(health.version || "—")}</span>`);
   meta.innerHTML = bits.join("");
 
@@ -153,6 +159,8 @@ const COMMANDS = [
   { id: "policy", label: "跳到访问策略", icon: "shield", run: () => go("policy"), needToken: true },
   { id: "account", label: "跳到账户", icon: "users", run: () => go("account") },
   { id: "local", label: "跳到本机设置", icon: "laptop", run: () => go("local") },
+  { id: "about", label: "关于与版本", icon: "info", run: () => go("about") },
+  { id: "update", label: "检查更新", icon: "refresh", run: () => { go("about"); syncUpdate({ force: true }); } },
   { id: "netcheck", label: "跑一次网络体检", icon: "wifi", run: () => { S.netcheck = null; go("network"); } },
   { id: "theme", label: "切换深浅色", icon: "moon", run: cycleTheme },
   { id: "refresh", label: "刷新当前页", icon: "refresh", run: () => reload() },
@@ -268,6 +276,8 @@ async function reload(showToast = true) {
 function showBanner(err) {
   const banner = document.getElementById("banner");
   banner.hidden = false;
+  banner.className = "banner";
+  banner.dataset.kind = "error";
   banner.innerHTML = `${icon("alert", 15)}
     <div>
       <div class="bt">${esc(err.message || "出错了")}</div>
@@ -277,10 +287,61 @@ function showBanner(err) {
   banner.querySelector("#bannerClose").addEventListener("click", hideBanner);
 }
 
+/* A newer release is not an error, so it gets the same slot with a different
+   tone: it can be dismissed for good (the tag is remembered), and it comes back
+   when the version changes. */
+function showUpdateBanner(info) {
+  const banner = document.getElementById("banner");
+  banner.hidden = false;
+  banner.className = "banner update";
+  banner.dataset.kind = "update";
+  banner.innerHTML = `${icon("bolt", 15)}
+    <div>
+      <div class="bt">有新版本 ${esc(info.tag)}</div>
+      <div class="bh">当前 v${esc(info.current)}${info.publishedAt
+        ? " · " + esc(relTime(info.publishedAt)) + "发布" : ""}</div>
+    </div>
+    <span class="inline-form">
+      <button class="btn sm primary" id="updateSee">看更新说明</button>
+      <button class="btn sm ghost" id="updateSkip">忽略</button>
+    </span>`;
+  banner.querySelector("#updateSee").addEventListener("click", () => {
+    hideBanner();
+    go("about");
+  });
+  banner.querySelector("#updateSkip").addEventListener("click", () => {
+    localStorage.setItem("tnp.skipUpdate", info.tag);
+    hideBanner();
+    paintNav();
+  });
+}
+
 function hideBanner() {
   const banner = document.getElementById("banner");
   banner.hidden = true;
   banner.innerHTML = "";
+  banner.className = "banner";
+  delete banner.dataset.kind;
+}
+
+/* ------------------------------------------------------------- update check */
+const skipped = () => localStorage.getItem("tnp.skipUpdate") || "";
+
+async function syncUpdate({ force = false } = {}) {
+  try {
+    await loadUpdate(force);
+  } catch (err) {
+    return;  // an offline check is not the panel's problem
+  }
+  paintNav();
+  const info = S.update;
+  const banner = document.getElementById("banner");
+  if (info && info.ok && info.newer && skipped() !== info.tag) {
+    // Never replace a real error with an update hint.
+    if (banner.hidden || banner.dataset.kind === "update") showUpdateBanner(info);
+  } else if (banner.dataset.kind === "update") {
+    hideBanner();
+  }
 }
 
 /* --------------------------------------------------------------------- boot */
@@ -314,6 +375,8 @@ async function boot() {
   }
   applyTheme();
   paintNav();
+  // Fire and forget: the panel must render whether or not GitHub answers.
+  syncUpdate();
 }
 
 function bindGlobal() {
@@ -363,6 +426,8 @@ function bindGlobal() {
   });
 
   on("go", (detail) => go(detail.view, { filter: detail.filter || null }));
+  // 关于 page can un-skip a version; the shell re-reads it and repaints.
+  on("update", () => syncUpdate());
 }
 
 bindGlobal();

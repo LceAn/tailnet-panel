@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] — 2026-12-06
+
+There is now a 关于 page, and the panel tells you when a newer release exists
+instead of leaving you to check the repository by hand.
+
+### Added
+
+* **关于 page** (`web/js/views/about.js`, `/api/app/about`) — version, how it was
+  installed (packaged exe vs `pip`), Python and platform, uptime, the paths of
+  `config.json` / `panel.json`, the Tailscale client it found, and a one-click
+  diagnostic block for issue reports. No network, so it renders instantly.
+* **Update hint** (`update.py`, `/api/app/update`) — asks the GitHub releases API
+  once after start and shows a slim accent banner ("有新版本 v1.4.0") with the
+  release notes, the assets with sizes, and a 忽略 button that remembers the tag
+  in `localStorage`. The sidebar carries a 可更新 pill while it is unseen.
+* `checkUpdates` in `panel.json` (on by default) turns the check off; with it off
+  `/api/app/update` answers `disabled: true` and never opens a socket.
+* The native window sends off-origin links to the system browser instead of
+  navigating its own Chromium away from the panel (`target="_blank"` used to open
+  nothing at all). `same_origin()` decides that, and is unit-tested without Qt.
+
+### Changed
+
+* The update check is the only request this app makes outside your own network:
+  one call per 6 hours at most, failures cached for 10 minutes, and a machine
+  with no route to GitHub just gets a sentence instead of a hang. Nothing about
+  the machine is sent — it is a plain `GET` of a public release document.
+* 关于 card in 面板设置 gained a **版本与更新** button, and the 检查更新 switch
+  sits next to 只读模式 / 启动时打开浏览器 (it applies on save, no restart).
+
 ## [1.3.3] — 2026-12-06
 
 The desktop build was an Edge window in everything but name. It now has a second

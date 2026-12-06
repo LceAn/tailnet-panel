@@ -17,6 +17,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit
 
 from .config import config_dir
 
@@ -99,12 +100,26 @@ def usable_geometry(state: Dict[str, Any],
     return sx + max(0, (sw - width) // 2), sy + max(0, (sh - height) // 2), width, height
 
 
+def same_origin(target: str, base: str) -> bool:
+    """True when a URL is the panel itself (same scheme, host and port).
+
+    The window has no tabs, so a link to GitHub must not navigate this Chromium
+    away from the panel — it belongs in the system browser. Deciding that is a
+    string comparison, which is why it lives here instead of inside the Qt
+    subclass and is testable without Qt.
+    """
+    try:
+        a, b = urlsplit(str(target)), urlsplit(str(base))
+    except ValueError:
+        return False
+    return (a.scheme, a.hostname, a.port) == (b.scheme, b.hostname, b.port)
+
+
 def run(url: str, *, title: str = TITLE) -> int:
     """Show the window and block until it closes. Returns a process exit code."""
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMainWindow
-    from PySide6.QtWebEngineWidgets import QWebEngineView
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName(title)
@@ -116,7 +131,7 @@ def run(url: str, *, title: str = TITLE) -> int:
     if icon:
         window.setWindowIcon(QIcon(str(icon)))
 
-    view = QWebEngineView(window)
+    view = _make_view(window, url)
     window.setCentralWidget(view)
     window.setMinimumSize(*WINDOW_MIN)
 
@@ -144,6 +159,47 @@ def run(url: str, *, title: str = TITLE) -> int:
     save_state({"x": geo.x(), "y": geo.y(), "width": geo.width(),
                 "height": geo.height(), "maximized": window.isMaximized()})
     return code
+
+
+def _make_view(parent: Any, base_url: str) -> Any:
+    """A QWebEngineView whose off-origin links open in the real browser.
+
+    Kept separate (and importing Qt only here) so ``same_origin`` and the rest of
+    this module stay importable on a machine without PySide6.
+    """
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWebEngineCore import QWebEnginePage
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+
+    class PanelPage(QWebEnginePage):
+        """No tabs and no address bar: the window only ever shows the panel."""
+
+        def __init__(self, owner: Any = None) -> None:
+            super().__init__(owner)
+            self._children: list = []
+
+        def acceptNavigationRequest(self, url, nav_type, is_main_frame):  # noqa: N802
+            if is_main_frame:
+                target = url.toString()
+                if url.scheme() in ("http", "https") and not same_origin(target, base_url):
+                    QDesktopServices.openUrl(url)
+                    return False
+            return True
+
+        def createWindow(self, window_type):  # noqa: N802
+            # ``target="_blank"`` asks for a window this app does not have.
+            # Handing back a page lets the navigation arrive at the check above,
+            # which sends it to the browser instead of opening nothing at all.
+            child = PanelPage(self)
+            self._children.append(child)
+            return child
+
+    view = QWebEngineView(parent)
+    page = PanelPage(view)
+    view.setPage(page)
+    view._panel_page = page  # keep the page alive with the view
+    return view
 
 
 def _icon_path() -> Optional[Path]:

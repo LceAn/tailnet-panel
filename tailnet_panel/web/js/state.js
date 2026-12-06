@@ -12,6 +12,8 @@ export const S = {
   settings: null,
   webhooks: null,
   panel: null,             // this panel's own config (panel.json)
+  about: null,             // version, runtime facts, links (关于 page)
+  update: null,            // latest release as the server last saw it
   acl: {
     raw: "",
     etag: "",

@@ -108,5 +108,36 @@ class AvailabilityTests(unittest.TestCase):
         self.assertIsInstance(qt_window.available(), bool)
 
 
+class SameOriginTests(unittest.TestCase):
+    """The window refuses to navigate away from the panel, so the test of "is
+    this the panel" has to be exactly right: too strict sends every page change
+    to the browser, too loose lets GitHub load inside the app window."""
+
+    BASE = "http://127.0.0.1:8724"
+
+    def test_panel_paths_are_the_same_origin(self):
+        for target in ("http://127.0.0.1:8724/", "http://127.0.0.1:8724/#/about",
+                       "http://127.0.0.1:8724/js/views/about.js"):
+            self.assertTrue(qt_window.same_origin(target, self.BASE), target)
+
+    def test_links_out_are_external(self):
+        for target in ("https://github.com/LceAn/tailnet-panel",
+                       "https://github.com/LceAn/tailnet-panel/releases",
+                       "http://127.0.0.1:8725/",       # a different panel port
+                       "https://127.0.0.1:8724/"):     # same host, other scheme
+            self.assertFalse(qt_window.same_origin(target, self.BASE), target)
+
+    def test_a_lan_bind_matches_the_lan_url(self):
+        base = "http://0.0.0.0:8724"
+        self.assertTrue(qt_window.same_origin("http://0.0.0.0:8724/#/settings", base))
+        # a page reached by its LAN IP is a different origin from 0.0.0.0, and
+        # that is fine: the browser window only ever loads the url it was given.
+        self.assertFalse(qt_window.same_origin("http://192.168.1.9:8724/", base))
+
+    def test_garbage_does_not_raise(self):
+        self.assertFalse(qt_window.same_origin("", self.BASE))
+        self.assertFalse(qt_window.same_origin("not a url", self.BASE))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,12 @@
 
 ![面板设置](docs/screenshots/settings.png)
 
+关于页：版本、运行方式、配置在哪、一键复制诊断信息，以及有没有新版本：
+
+![关于](docs/screenshots/about.png)
+
+启动后会向 GitHub 问一次最新版本（6 小时最多一次，可在「面板设置」里关掉），有新版本就在顶部出一条提示 —— 说明直接展开，带各产物的下载链接；不想看就点「忽略」，那个版本不再提。
+
 ## 为什么要有它
 
 官方管理台是个网页：每看一眼设备，就要登录一次、绕公网一圈。开源桌面客户端又少得可怜 —— Windows 上基本只有一款，而且 2025 年 5 月就停更了，原因正是它绑死了 tailscaled 的私有 LocalAPI，而那个接口每个版本都在变。
@@ -35,10 +41,10 @@
 这个项目走的是最笨的那条路：直接调用有文档的 `tailscale` 子命令（`status --json`、`netcheck`、`debug prefs`、`whois`、`ping`、`set`）。这些命令在 Windows、macOS、Linux 上都不需要提权。于是你得到的是一个可以一直开着的页面，而不是一个需要启动的应用。
 
 - **看设备不需要登录、不需要令牌** —— 设备列表、IP、直连还是中继、逐台延迟探测、密钥过期、DERP 体检，全都本地拿。
-- **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。只有你主动填 API 令牌后，远端设备管理才会出网。
+- **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。唯一会出网的是两个可选动作：你主动填 API 令牌后的远端设备管理，以及**问一次 GitHub 有没有新版本**（只发一个公开文档的 GET，不带你机器上的任何信息；6 小时最多一次，可在「面板设置」里关掉）。
 - **零依赖。** 只用标准库，一个进程，一个目录。
 
-## 七个页面
+## 八个页面
 
 | 页面        | 需要令牌吗     | 能做什么                                                                                                |
 | --------- | --------- | --------------------------------------------------------------------------------------------------- |
@@ -48,7 +54,8 @@
 | **访问策略**  | 需要        | HuJSON 编辑器（语法高亮、行号、自动换行）；校验草稿不落盘；**模拟**某用户或 `IP:端口` 会被哪些规则命中，并跳到对应行；实时结构大纲；常用片段插入；保存带 ETag 冲突保护 |
 | **账户**    | 需要        | 令牌配置/轮换、成员列表、访问密钥（新建 / 吊销）、tailnet 全局设置（审批、自动更新、HTTPS、流日志、密钥有效期）、Webhook |
 | **本机设置**  | 不需要       | 连接/断开、切换出口节点、宣告子网路由、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、自动更新、`whois` 反查         |
-| **面板设置**  | 不需要       | 面板自身：监听地址（仅本机 / 局域网）、端口、局域网访问口令、只读模式、默认主题、配置文件位置与启动命令                                    |
+| **面板设置**  | 不需要       | 面板自身：监听地址（仅本机 / 局域网）、端口、局域网访问口令、只读模式、默认主题、检查更新开关、配置文件位置与启动命令                                    |
+| **关于**    | 不需要       | 版本与运行方式、Python/系统、已运行时长、令牌与设置文件路径、Tailscale 客户端版本、一键复制诊断信息；更新检查（说明 + 各产物下载链接 + 忽略此版本），以及项目链接 |
 
 ## 安装
 
@@ -151,6 +158,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `readonly`    | 只读模式，保存后立即生效                                           |
 | `openBrowser` | 命令行启动时是否自动打开浏览器                                        |
 | `theme`       | 新浏览器首次打开时的默认主题（`auto` / `light` / `dark`）                |
+| `checkUpdates` | 启动后是否向 GitHub 问一次最新版本（默认开；关掉后完全不发请求）                     |
 
 界面在侧栏「面板设置」，也可以直接编辑文件。只读模式、默认主题保存后立即生效；**监听地址和端口要在「监听」卡片里点「重启」**——面板会自己关掉旧监听、按保存值重新绑定，不用去找命令行窗口：
 
@@ -233,6 +241,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `GET`/`POST`          | `/api/app/settings`               | 面板自身配置（`panel.json`）：读、保存、返回「需重启」字段    |
 | `POST`                | `/api/app/key`                    | 重置局域网访问口令（仅本机，返回一次新口令）                        |
 | `POST`                | `/api/app/restart`                | 换监听地址/端口：先回新地址，再原地重绑（失败退回原地址） |
+| `GET`                 | `/api/app/about`                  | 版本、Python/系统、运行时长、路径、链接（不联网）      |
+| `GET`                 | `/api/app/update?force=1`         | 最新 release：是否更新、说明、产物清单（缓存 6 小时）  |
 | `POST`                | `/api/app/login`                  | 局域网客户端用口令换 cookie（`HttpOnly`、`SameSite=Strict`） |
 | `GET`                 | `/api/status?force=1`             | 归一化后的 `tailscale status`                  |
 | `GET`                 | `/api/netcheck`                   | 解析后的 `tailscale netcheck`（缓存 120 秒）       |
@@ -257,7 +267,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 136 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 165 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态

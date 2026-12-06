@@ -139,6 +139,24 @@ export async function loadPrefs(force = false) {
   });
 }
 
+/* The 关于 page reads one document; the update check is separate because it may
+   touch the network (and is cached server-side for hours). */
+export async function loadAbout(force = false) {
+  if (!force && S.about) return S.about;
+  return once("about", async () => {
+    S.about = await get("/api/app/about");
+    return S.about;
+  });
+}
+
+export async function loadUpdate(force = false) {
+  if (!force && S.update) return S.update;
+  return once(force ? "update:force" : "update", async () => {
+    S.update = await get("/api/app/update" + (force ? "?force=1" : ""));
+    return S.update;
+  });
+}
+
 export function invalidate(...keys) {
   for (const key of keys) stamp.delete(key);
 }

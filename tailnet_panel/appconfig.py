@@ -49,6 +49,10 @@ DEFAULTS: Dict[str, Any] = {
     "openBrowser": True,
     "theme": "auto",
     "accessKey": "",
+    # The panel asks GitHub for the latest release to show an update hint. On by
+    # default — that is the point of the feature — but it is the only request
+    # this app ever makes outside your own network, so it is switchable.
+    "checkUpdates": True,
 }
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -108,7 +112,7 @@ def sanitize(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             port = DEFAULTS["port"]
         data["port"] = port if 0 <= port <= 65535 else DEFAULTS["port"]
 
-        for flag in ("allowLan", "readonly", "openBrowser"):
+        for flag in ("allowLan", "readonly", "openBrowser", "checkUpdates"):
             data[flag] = _as_bool(raw.get(flag), DEFAULTS[flag])
 
         theme = raw.get("theme")
