@@ -24,20 +24,17 @@ analysis = Analysis(  # noqa: F821
     hiddenimports=[
         "tailnet_panel.demo",
         "tailnet_panel.desktop",
-        "tailnet_panel.qt_window",
-        # Imported lazily inside qt_window.run(), so nothing else drags it in.
-        "PySide6.QtWebEngineWidgets",
-        "PySide6.QtWebEngineCore",
-        "PySide6.QtWebChannel",
-        "PySide6.QtNetwork",
+        # No PySide6 here on purpose: this is the small build, and Qt is 200 MB.
+        # qt_window.available() imports it inside a try, so the window falls back
+        # to an Edge app window exactly as it would on a machine without Qt.
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # A dashboard does not need a GUI toolkit or the test harness inside it.
-    # Qt modules the window never touches are dropped by the PySide6 hooks
-    # anyway; these are the ones that would otherwise sneak in.
-    excludes=["tkinter", "pytest", "_pytest", "PIL", "numpy",
+    # A dashboard does not need a GUI toolkit inside it. PySide6 is listed whole:
+    # the build machine usually has it installed for --native, and the PySide6
+    # hooks would otherwise copy all of Qt into a 10 MB single file.
+    excludes=["tkinter", "pytest", "_pytest", "PIL", "numpy", "PySide6", "shiboken6",
               "PySide6.Qt3DCore", "PySide6.QtBluetooth", "PySide6.QtCharts",
               "PySide6.QtDataVisualization", "PySide6.QtDesigner",
               "PySide6.QtMultimedia", "PySide6.QtQuick3D", "PySide6.QtSql",

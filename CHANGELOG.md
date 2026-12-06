@@ -34,6 +34,15 @@ instead of leaving you to check the repository by hand.
 * 关于 card in 面板设置 gained a **版本与更新** button, and the 检查更新 switch
   sits next to 只读模式 / 启动时打开浏览器 (it applies on save, no restart).
 
+### Fixed
+
+* `packaging/build.py` (single-file build) produced a 210 MB exe on a machine
+  that had PySide6 installed for the native build: the recipe named Qt as a
+  hidden import, and PyInstaller copies whatever it is told to keep. The small
+  build now excludes `PySide6`/`shiboken6` outright — it is the Edge-window
+  build, and `qt_window.available()` already handles Qt being absent.
+  `tests/test_packaging.py` reads both recipes so the split cannot drift again.
+
 ## [1.3.3] — 2026-12-06
 
 The desktop build was an Edge window in everything but name. It now has a second
