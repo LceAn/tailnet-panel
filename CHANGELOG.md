@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] — 2026-12-06
+
+The desktop build ignored the port saved in 面板设置: it took 8724 from the
+parser's default regardless, which is exactly the port a running CLI instance
+holds. Double-clicking then silently attached to that other panel instead of
+starting its own.
+
+### Fixed
+
+* `tailnet-panel-desktop` now builds its parser from the saved settings, so
+  `port` and `host` from 面板设置 are the defaults. The stock 8724 still becomes
+  "any free port" (two copies should not fight), a port you pinned is honoured,
+  and `0` keeps meaning auto.
+* The saved `host` is respected too — a panel configured for `0.0.0.0` opens the
+  window against the same binding instead of quietly falling back to loopback.
+* `desktop.pick_port()` extracted so the rule is testable; 5 tests (121 total).
+
 ## [1.3.1] — 2026-12-06
 
 Changing the bind address or the port used to mean finding the terminal and
@@ -229,6 +246,7 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.3.2]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.2
 [1.3.1]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.1
 [1.3.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.2.0

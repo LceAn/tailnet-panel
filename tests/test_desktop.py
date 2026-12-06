@@ -6,7 +6,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from tailnet_panel import desktop
+from tailnet_panel import appconfig, desktop
 from tailnet_panel.demo import DemoControlPlane, DemoTailscale
 from tailnet_panel.server import Runtime, create_server
 
@@ -46,6 +46,31 @@ class ParserTests(unittest.TestCase):
         self.assertNotIn("--desktop", parser.format_help())
         # Pasting a full CLI command line must not fail here.
         self.assertTrue(parser.parse_args(["--desktop"]).window)
+
+    def test_saved_settings_become_the_defaults(self):
+        parser = desktop.build_parser(appconfig.sanitize(
+            {"host": "0.0.0.0", "port": 8765, "allowLan": True, "readonly": True,
+             "openBrowser": False, "theme": "dark"}))
+        args = parser.parse_args([])
+        self.assertEqual(args.port, 8765)
+        self.assertEqual(args.host, "0.0.0.0")
+
+
+class PortPolicyTests(unittest.TestCase):
+    """双击时不该抢 8724，但设置页里钉住的端口要照办。"""
+
+    def test_stock_port_becomes_automatic(self):
+        self.assertEqual(desktop.pick_port(8724, asked=False), 0)
+
+    def test_zero_stays_automatic(self):
+        self.assertEqual(desktop.pick_port(0, asked=False), 0)
+
+    def test_a_pinned_port_is_kept(self):
+        self.assertEqual(desktop.pick_port(8765, asked=False), 8765)
+
+    def test_an_explicit_flag_always_wins(self):
+        self.assertEqual(desktop.pick_port(8724, asked=True), 8724)
+        self.assertEqual(desktop.pick_port(9001, asked=True), 9001)
 
 
 class SingleInstanceTests(unittest.TestCase):

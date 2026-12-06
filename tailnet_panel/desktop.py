@@ -126,8 +126,8 @@ def _hide_desktop_flag(parser: argparse.ArgumentParser) -> None:
             action.help = argparse.SUPPRESS
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = cli.build_parser(appconfig.sanitize({}))
+def build_parser(settings: Optional[Dict[str, Any]] = None) -> argparse.ArgumentParser:
+    parser = cli.build_parser(settings if settings is not None else appconfig.sanitize({}))
     _hide_desktop_flag(parser)
     parser.prog = "tailnet-panel-desktop"
     parser.description = ("Open the dashboard in its own desktop window. "
@@ -162,21 +162,30 @@ def _redirect_output_when_frozen() -> None:
                         format="%(asctime)s %(levelname)s %(message)s")
 
 
+def pick_port(flag_port: int, asked: bool) -> int:
+    """Decide which port to bind when ``--port`` was not given.
+
+    Two copies of the app should not fight over the stock 8724, so the default
+    becomes "any free port". A port the user pinned in 面板设置 is a decision,
+    though — respect it, and keep ``0`` meaning "pick one".
+    """
+    if asked:
+        return flag_port
+    return 0 if flag_port in (0, appconfig.DEFAULT_PORT) else flag_port
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _redirect_output_when_frozen()
     saved = appconfig.load_settings()
-    parser = build_parser()
+    parser = build_parser(saved)
     args = parser.parse_args(argv)
     args.open_browser = False  # the window is the browser
     cli.configure_logging(args.verbose)
 
-    # Two copies of the app should not fight over 8724: unless a port was asked
-    # for explicitly, take whatever is free.
     tokens = list(argv) if argv is not None else sys.argv[1:]
     asked_port = (any(tok in ("-p", "--port") or tok.startswith("--port=") for tok in tokens)
                   or bool(os.environ.get(cli.ENV_PORT)))
-    if not asked_port and saved.get("port") == appconfig.DEFAULT_PORT:
-        args.port = 0
+    args.port = pick_port(args.port, asked_port)
 
     if not cli.is_loopback(args.host) and not (args.allow_lan or saved.get("allowLan")):
         print("refusing to bind %s: this panel can change network settings and may\n"

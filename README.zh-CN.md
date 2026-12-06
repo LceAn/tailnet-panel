@@ -240,7 +240,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 116 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 121 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态

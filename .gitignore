@@ -21,6 +21,9 @@ panel-config.json
 config.json
 *.log
 
+# scratch dirs used while checking the UI
+._*/
+
 # OS noise
 .DS_Store
 Thumbs.db
