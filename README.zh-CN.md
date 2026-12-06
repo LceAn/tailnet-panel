@@ -105,9 +105,13 @@ pip install pyinstaller        # 唯一需要额外装的依赖
 python packaging/build.py      # -> dist/Tailnet Panel.exe（约 9.5 MB，单文件、无控制台）
 ```
 
+不想自己打包的话，直接下现成的：每个 `v*` 版本在 [Releases](https://github.com/LceAn/tailnet-panel/releases) 都附了一个 `Tailnet-Panel-vX.Y.Z-windows-x64.exe`，由 CI 在 `windows-latest` 上构建并跑过一次健康检查。**它没有代码签名**，首次运行 Windows SmartScreen 会拦一下 —— 点「更多信息 → 仍要运行」即可，或者用上面的命令自己构建。
+
 日志写在 `%APPDATA%\TailnetPanel\desktop.log`。图标由 `packaging/make_icon.py` 用纯 Python 光栅化 favicon 生成，不依赖任何图像库。
 
 > 桌面版默认「自动挑一个空闲端口」，避免和正在跑的命令行实例抢 8724。想固定端口，在「面板设置」里改，或加 `--port`。
+>
+> 双击时如果面板已经在跑（比如你习惯开机跑命令行版），它不会再起一个服务，而是直接开窗口连过去。
 
 ### Windows 单文件版（命令行）
 

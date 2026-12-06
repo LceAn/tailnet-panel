@@ -112,12 +112,21 @@ pip install pyinstaller        # the only extra dependency
 python packaging/build.py      # -> dist/Tailnet Panel.exe  (~9.5 MB, one file, no console)
 ```
 
+Don't want to build it yourself? Every `v*` release attaches a
+`Tailnet-Panel-vX.Y.Z-windows-x64.exe` to [Releases](https://github.com/LceAn/tailnet-panel/releases),
+built by CI on `windows-latest` and health-checked once. **It is not code-signed**,
+so SmartScreen stops the first run — "More info → Run anyway", or build it
+yourself with the command above.
+
 Logs go to `%APPDATA%\TailnetPanel\desktop.log`. The icon is rasterised and
 packed into an `.ico` by `packaging/make_icon.py` in pure Python, no imaging
 library involved.
 
 > The desktop build picks a free port on purpose, so it never fights a
 > command-line instance over 8724. Pin the port in **面板设置** or pass `--port`.
+>
+> If the panel is already running (say you start the CLI at login), double-clicking
+> does not start a second server — it opens the window against the running one.
 
 ### Windows standalone build
 
