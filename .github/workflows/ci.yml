@@ -125,11 +125,18 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           mv "artifacts/Tailnet Panel.exe" "artifacts/Tailnet-Panel-${tag}-windows-x64.exe"
           ls -lh artifacts
-      - name: Create the release
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "Tailnet Panel ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            artifacts/Tailnet-Panel-*-windows-x64.exe artifacts/*.whl artifacts/*.tar.gz
+          assets=(artifacts/Tailnet-Panel-*-windows-x64.exe artifacts/*.whl artifacts/*.tar.gz)
+          # A release can also be created from the web UI on the same tag, so
+          # never assume it is ours to create.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Tailnet Panel ${GITHUB_REF_NAME}" \
+              --generate-notes \
+              "${assets[@]}"
+          fi
