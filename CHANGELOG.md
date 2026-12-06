@@ -4,6 +4,42 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.3] — 2026-12-06
+
+The desktop build was an Edge window in everything but name. It now has a second
+window implementation that is a real application: Qt WebEngine, its own
+Chromium, no browser process anywhere.
+
+### Added
+
+* **原生窗口** (`tailnet_panel/qt_window.py`) — a Qt window with system frame, our
+  icon, remembered position and size. Geometry is clamped so unplugging a monitor
+  cannot strand the window off-screen. One process, and the renderer is
+  `QtWebEngineProcess.exe`, not `msedge.exe`.
+* `--shell {auto,qt,app,browser}` — `auto` uses the native window when PySide6 is
+  importable and falls back to the Edge app window otherwise; `--shell app` forces
+  the light path (useful on a machine you do not want to install 200 MB of Qt on).
+* `packaging/build.py --native` + `tailnet-panel-native.spec`: a **directory**
+  build, because a single file has to unpack ~200 MB of Qt on every launch
+  (50 s measured) while the directory starts in 5.5 s.
+* CI builds the native package on a tag and attaches it next to the light exe;
+  15 tests for geometry and state handling (136 total).
+
+### Changed
+
+* `desktop` extra pulls `PySide6-Essentials` + `PySide6-Addons` +
+  `PySide6-WebEngine` (WebEngine became its own wheel in 6.12). The base install
+  still has no dependencies at all.
+
+### Fixed
+
+* CI: `ubuntu-latest` is Ubuntu 26.04 now and `setup-python` has no 3.9 build for
+  it, so that cell failed before running a test — which, because every other job
+  needed it, also skipped the desktop build and the release. 3.9 moved to
+  `ubuntu-22.04`, actions moved to `checkout@v5` / `setup-python@v6`.
+* The desktop build ignored `port` and `host` from 面板设置 and always used 8724
+  (see 1.3.2).
+
 ## [1.3.2] — 2026-12-06
 
 The desktop build ignored the port saved in 面板设置: it took 8724 from the
@@ -246,6 +282,7 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.3.3]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.3
 [1.3.2]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.2
 [1.3.1]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.1
 [1.3.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.0

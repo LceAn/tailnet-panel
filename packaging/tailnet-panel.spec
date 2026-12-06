@@ -16,13 +16,32 @@ analysis = Analysis(  # noqa: F821
     [str(SPEC_DIR / "entry.py")],
     pathex=[str(REPO)],
     binaries=[],
-    datas=[(str(REPO / "tailnet_panel" / "web"), "tailnet_panel/web")],
-    hiddenimports=["tailnet_panel.demo", "tailnet_panel.desktop"],
+    datas=[
+        (str(REPO / "tailnet_panel" / "web"), "tailnet_panel/web"),
+        # The window loads it from disk at runtime (qt_window._icon_path).
+        (str(SPEC_DIR / "icon.ico"), "."),
+    ],
+    hiddenimports=[
+        "tailnet_panel.demo",
+        "tailnet_panel.desktop",
+        "tailnet_panel.qt_window",
+        # Imported lazily inside qt_window.run(), so nothing else drags it in.
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebChannel",
+        "PySide6.QtNetwork",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     # A dashboard does not need a GUI toolkit or the test harness inside it.
-    excludes=["tkinter", "pytest", "_pytest", "PIL", "numpy"],
+    # Qt modules the window never touches are dropped by the PySide6 hooks
+    # anyway; these are the ones that would otherwise sneak in.
+    excludes=["tkinter", "pytest", "_pytest", "PIL", "numpy",
+              "PySide6.Qt3DCore", "PySide6.QtBluetooth", "PySide6.QtCharts",
+              "PySide6.QtDataVisualization", "PySide6.QtDesigner",
+              "PySide6.QtMultimedia", "PySide6.QtQuick3D", "PySide6.QtSql",
+              "PySide6.QtTest", "PySide6.QtTextToSpeech"],
     noarchive=False,
     optimize=0,
 )

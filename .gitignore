@@ -6,6 +6,8 @@ __pycache__/
 build/
 dist/
 .venv/
+.venv-build*/
+packaging/build*/
 venv/
 env/
 

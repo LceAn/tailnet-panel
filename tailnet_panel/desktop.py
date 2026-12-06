@@ -1,14 +1,18 @@
 """Desktop window for the panel.
 
-The dashboard is already a web app, so the desktop build is a thin shell around
-exactly the same server: bind a private port, open a chromeless window on it,
-and stop the server when that window closes. Two consequences worth knowing:
+The dashboard is already a web app, so the desktop build is a shell around
+exactly the same server: bind a port, show the page in a window, and stop the
+server when that window closes. Two implementations, one behaviour:
 
-* the window is a Chromium *app* window (Edge on Windows, Chrome/Chromium
-  elsewhere) with its own profile directory, so it has no tabs, no address bar,
-  its own size/zoom, and closing it ends the process — no orphan servers;
-* nothing is added to ``dependencies``. If no Chromium-family browser is found
-  the panel falls back to the default browser, exactly like the CLI.
+* **qt** (preferred, ``--shell qt``): a native Qt window with its own Chromium
+  (Qt WebEngine). Real application frame, remembered geometry, one process, no
+  browser window anywhere. Needs ``PySide6`` — the ``desktop`` extra;
+* **app** (fallback, ``--shell app``): a Chromium *app* window — no tabs, no
+  address bar, own profile — using an Edge/Chrome that is already installed.
+  Nothing to install, but the task list shows a browser.
+
+``--shell auto`` (the default) picks qt when it is importable. Both stop the
+server when the window goes away, so no orphan panel is left behind.
 
 Run it with ``tailnet-panel-desktop``, ``python -m tailnet_panel --desktop`` or
 ``python -m tailnet_panel.desktop``.
@@ -26,7 +30,7 @@ import webbrowser
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, appconfig, cli
+from . import __version__, appconfig, cli, qt_window
 from .config import config_dir
 
 WINDOW_WIDTH = 1320
@@ -133,12 +137,16 @@ def build_parser(settings: Optional[Dict[str, Any]] = None) -> argparse.Argument
     parser.description = ("Open the dashboard in its own desktop window. "
                           "Closing the window stops the panel.")
     parser.epilog = """examples:
-  tailnet-panel-desktop              # window on a private loopback port
+  tailnet-panel-desktop              # native window on a private loopback port
   tailnet-panel-desktop --demo       # synthetic data
+  tailnet-panel-desktop --shell app  # no PySide6: Edge/Chrome app window
   tailnet-panel-desktop --no-window  # serve only, print the URL
 """
     parser.add_argument("--no-window", dest="window", action="store_false", default=True,
                         help="do not open a window; just run the server")
+    parser.add_argument("--shell", choices=("auto", "qt", "app", "browser"), default="auto",
+                        help="window implementation: qt = native window (needs PySide6), "
+                             "app = Edge/Chrome app window, browser = default browser")
     parser.add_argument("--browser", metavar="PATH", default=None,
                         help="use this Chromium-family browser for the window")
     return parser
@@ -238,7 +246,36 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def open_window(url: str, args: argparse.Namespace) -> int:
-    """Open the app window and block until it is closed."""
+    """Show the panel in the best window this machine can give us."""
+    shell = args.shell
+    if shell == "auto":
+        shell = "qt" if qt_window.available() else "app"
+
+    if shell == "qt":
+        if not qt_window.available():
+            print("--shell qt 需要 PySide6：pip install \"tailnet-panel[desktop]\"",
+                  file=sys.stderr)
+            return 2
+        try:
+            return qt_window.run(url)
+        except Exception as exc:  # noqa: BLE001 - a GUI can fail in many ways
+            print("Qt 窗口起不来（%s），改用应用模式窗口" % exc, file=sys.stderr)
+            shell = "app"
+
+    if shell == "browser":
+        webbrowser.open(url)
+        print("按 Ctrl+C 结束面板", file=sys.stderr)
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            return 0
+
+    return app_window(url, args)
+
+
+def app_window(url: str, args: argparse.Namespace) -> int:
+    """Fallback: a chromeless Edge/Chrome window, or the default browser."""
     browser = args.browser or find_browser()
     if not browser:
         print("没找到 Edge/Chrome，改用系统默认浏览器：%s" % url, file=sys.stderr)

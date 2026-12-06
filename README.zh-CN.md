@@ -89,23 +89,40 @@ tailnet-panel --demo
 
 `--demo` 不碰你的 daemon、不碰配置文件、不联网，本仓库的所有截图就是这么做出来的（所以截图里没有真实设备名和 IP）。
 
-### 桌面版（日常使用推荐）
+### 桌面版
 
-面板本身就是网页应用，所以桌面版只是给它套一个窗口：同一个服务进程，绑一个空闲的私有端口，用 Edge/Chrome 的**应用模式**窗口打开（没有地址栏和标签页，独立 profile，会记住窗口大小），关掉窗口进程就退出，不留后台服务。不需要任何新依赖。
+面板本身就是网页应用，桌面版给它一个窗口。两种窗口，`--shell` 选：
+
+| | 体积 | 启动 | 窗口是什么 |
+| --- | --- | --- | --- |
+| **原生**（默认，`--shell qt`） | 目录约 566 MB | ~5.5 s | Qt 窗口，自带 Chromium（Qt WebEngine）。系统标题栏、记住窗口位置，任务管理器里只有它自己，没有任何浏览器 |
+| **轻量**（`--shell app`） | 单文件约 9.5 MB | ~2 s | Edge/Chrome 的**应用模式**窗口（无地址栏、无标签页、独立 profile）。需要机器上已有浏览器 |
+
+原生版的体积是 Qt WebEngine 的代价 —— 它自带一整套 Chromium，换来的是一台没装 Edge 的机器上也能跑同样的窗口。轻量版反过来：几 MB，但任务列表里能看到浏览器进程。
+
+```bash
+pipx install "tailnet-panel[desktop]"   # 含 PySide6，装原生窗口
+tailnet-panel-desktop                   # 自动挑空闲端口 + 打开窗口
+```
+
+只想跑起来、不想装 Qt：
 
 ```bash
 pipx install tailnet-panel
-tailnet-panel-desktop          # 或 python -m tailnet_panel --desktop
+tailnet-panel-desktop --shell app
 ```
 
-想做成双击就能开的 `.exe`：
+做成双击就能开的 `.exe`：
 
 ```bash
-pip install pyinstaller        # 唯一需要额外装的依赖
-python packaging/build.py      # -> dist/Tailnet Panel.exe（约 9.5 MB，单文件、无控制台）
+pip install pyinstaller
+python packaging/build.py            # -> dist/Tailnet Panel.exe（约 10 MB，单文件）
+python packaging/build.py --native   # -> dist/Tailnet Panel/（目录，Qt 原生窗口）
 ```
 
-不想自己打包的话，直接下现成的：每个 `v*` 版本在 [Releases](https://github.com/LceAn/tailnet-panel/releases) 都附了一个 `Tailnet-Panel-vX.Y.Z-windows-x64.exe`，由 CI 在 `windows-latest` 上构建并跑过一次健康检查。**它没有代码签名**，首次运行 Windows SmartScreen 会拦一下 —— 点「更多信息 → 仍要运行」即可，或者用上面的命令自己构建。
+原生版做成目录而不是单文件是故意的：单文件每次启动都要把 ~200 MB 的 Qt 解压到临时目录，实测 50 秒才出窗口；目录版 5.5 秒。发出去时压成 zip 即可。
+
+不想自己打包的话，每个 `v*` 版本在 [Releases](https://github.com/LceAn/tailnet-panel/releases) 都附了构建好的文件，由 CI 在 `windows-latest` 上构建并跑过一次健康检查。**它们没有代码签名**，首次运行 Windows SmartScreen 会拦一下 —— 点「更多信息 → 仍要运行」即可。
 
 日志写在 `%APPDATA%\TailnetPanel\desktop.log`。图标由 `packaging/make_icon.py` 用纯 Python 光栅化 favicon 生成，不依赖任何图像库。
 
@@ -240,7 +257,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 121 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 136 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态

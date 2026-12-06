@@ -94,28 +94,46 @@ what the screenshots in this README are generated from.
 
 ### Desktop build (the way to actually use it)
 
-The panel *is* a web app, so the desktop build is just a window wrapped around
-one: the same server process, on a free private port, opened with Edge/Chrome in
-**app mode** — no address bar, no tabs, its own profile, so window size is
-remembered. Closing the window ends the process; nothing keeps listening in the
-background. No new dependencies.
+The panel *is* a web app, so the desktop build gives it a window. Two
+implementations, chosen with `--shell`:
+
+| | Size | Startup | What the window is |
+| --- | --- | --- | --- |
+| **native** (default, `--shell qt`) | ~566 MB directory | ~5.5 s | A Qt window with its own Chromium (Qt WebEngine). System frame, remembered geometry, one process in the task list — no browser anywhere |
+| **app** (`--shell app`) | ~9.5 MB single file | ~2 s | An Edge/Chrome **app-mode** window — no tabs, no address bar, own profile. Needs a browser that is already installed |
+
+The native size is the price of Qt WebEngine: it carries a whole Chromium, which
+is what makes the window identical on a machine that has no Edge. The app build
+is the other trade: a few megabytes, and a browser process in the task list.
+
+```bash
+pipx install "tailnet-panel[desktop]"   # pulls PySide6, enables the native window
+tailnet-panel-desktop                   # free port + window
+```
+
+Just want it running without Qt:
 
 ```bash
 pipx install tailnet-panel
-tailnet-panel-desktop          # or: python -m tailnet_panel --desktop
+tailnet-panel-desktop --shell app
 ```
 
 Want a double-clickable `.exe` instead:
 
 ```bash
-pip install pyinstaller        # the only extra dependency
-python packaging/build.py      # -> dist/Tailnet Panel.exe  (~9.5 MB, one file, no console)
+pip install pyinstaller
+python packaging/build.py            # -> dist/Tailnet Panel.exe  (~10 MB, one file)
+python packaging/build.py --native   # -> dist/Tailnet Panel/    (directory, Qt window)
 ```
 
-Don't want to build it yourself? Every `v*` release attaches a
-`Tailnet-Panel-vX.Y.Z-windows-x64.exe` to [Releases](https://github.com/LceAn/tailnet-panel/releases),
-built by CI on `windows-latest` and health-checked once. **It is not code-signed**,
-so SmartScreen stops the first run — "More info → Run anyway", or build it
+The native build is a directory on purpose: as a single file it would unpack
+~200 MB of Qt into a temp dir on every launch — 50 seconds measured, against
+5.5 s for the directory. Ship it zipped.
+
+Don't want to build it yourself? Every `v*` release attaches prebuilt files to
+[Releases](https://github.com/LceAn/tailnet-panel/releases), built by CI on
+`windows-latest` and health-checked once. **They are not code-signed**, so
+SmartScreen stops the first run — "More info → Run anyway", or build it
 yourself with the command above.
 
 Logs go to `%APPDATA%\TailnetPanel\desktop.log`. The icon is rasterised and
@@ -289,7 +307,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 121 tests, no deps, no network
+python -m unittest discover -s tests -v          # 136 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data
