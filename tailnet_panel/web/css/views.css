@@ -375,3 +375,8 @@
 .token-box { display: flex; flex-direction: column; gap: 9px; }
 .token-box .steps { margin: 0; padding-left: 18px; font-size: 11.5px; color: var(--muted); line-height: 1.8; }
 .token-box .steps code { color: var(--text-2); }
+
+/* A restart happens inside the page, so the page has to say it is happening:
+   spin the icon instead of leaving a frozen "重启" button behind. */
+.ic-spin { flex: 0 0 auto; display: inline-flex; animation: spin 0.9s linear infinite; }
+.ic-spin.static { animation: none; }

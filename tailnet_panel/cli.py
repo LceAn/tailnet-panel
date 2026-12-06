@@ -15,12 +15,13 @@ import socket
 import sys
 import threading
 import webbrowser
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from . import __version__, appconfig
 from .config import config_path
 from .controlplane import ControlPlane
-from .server import Runtime, create_server, static_assets
+from .server import Runtime, static_assets
+from .service import PanelService
 from .tailscale import Tailscale
 
 ENV_PORT = "TAILNET_PANEL_PORT"
@@ -136,19 +137,18 @@ def doctor(args: argparse.Namespace,
 
 
 def start_server(args: argparse.Namespace,
-                 settings: Dict[str, Any]) -> Tuple["PanelServer", Runtime]:
-    """Build the backend and bind the socket, without serving yet.
+                 settings: Dict[str, Any]) -> "PanelService":
+    """Build the backend, bind the socket and start serving.
 
-    Split out so the desktop shell can own the event loop (it closes the server
-    when the window goes away) while every other startup detail stays in one
-    place.
+    Split out so the desktop shell and the CLI share every startup detail: the
+    returned service owns the socket, which is what makes "restart from the
+    settings page" possible without the operator finding a terminal.
     """
     backend, cp = pick_backend(args)
     runtime = Runtime(backend, cp, host=args.host,
                       readonly=settings["readonly"], demo=args.demo,
                       settings=settings, access_key=settings["accessKey"])
-    server = create_server(runtime, args.host, args.port)
-    return server, runtime
+    return PanelService(runtime, args.host, args.port).start()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -190,7 +190,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("could not persist the access key: %s" % exc, file=sys.stderr)
 
     try:
-        server, runtime = start_server(args, settings)
+        service = start_server(args, settings)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, 10048):
             print("port %d is already in use — try --port %d"
@@ -202,6 +202,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("cannot start server: %s" % exc, file=sys.stderr)
         return 2
 
+    runtime = service.runtime
     port = runtime.running_port
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = "http://%s:%d" % (display_host, port)
@@ -239,11 +240,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
 
     try:
-        server.serve_forever(poll_interval=0.4)
+        service.wait()
     except KeyboardInterrupt:
         print("\nstopping…")
     finally:
-        server.server_close()
+        service.stop()
     return 0
 
 

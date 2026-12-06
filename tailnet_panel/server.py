@@ -134,16 +134,29 @@ class Runtime:
         self.running_host = host
         self.running_port = 0
         self.assets = static_assets()
+        self.allowed_hosts: set = set()
+        self.any_host = False
+        self.apply_host(host)
+        self.config_file = str(config_path())
+        self.settings_file = str(appconfig.settings_path())
+        # Set by whoever owns the listening socket (see service.PanelService).
+        # With it the panel can apply a new bind address without the operator
+        # hunting down the terminal, so a missing hook is a real limitation and
+        # the UI says so instead of offering a button that cannot work.
+        self.restart = None  # type: Optional[Callable[[], Dict[str, Any]]]
+
+    def apply_host(self, host: str) -> None:
+        """Recompute the host-derived rules after a rebind."""
+        self.running_host = host
         # Host allow-list defeats DNS rebinding: a hostile page cannot make the
         # browser send a request with one of these Host values.
-        self.allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
-        if host and host not in ("0.0.0.0", "::"):
-            self.allowed_hosts.add(host.lower())
+        hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
         # Binding a wildcard address is already gated behind --allow-lan, so the
         # Host check cannot be useful there; turn it off instead of breaking it.
         self.any_host = host in ("0.0.0.0", "::")
-        self.config_file = str(config_path())
-        self.settings_file = str(appconfig.settings_path())
+        if host and not self.any_host:
+            hosts.add(host.lower())
+        self.allowed_hosts = hosts
 
     def health(self) -> Dict[str, Any]:
         info = self.backend.info()
@@ -172,7 +185,7 @@ class PanelServer(ThreadingHTTPServer):
         self.runtime = runtime
         super().__init__(address, make_handler(runtime))
         # ``port=0`` means "pick one"; the UI has to show what was actually bound.
-        runtime.running_host = self.server_address[0]
+        runtime.apply_host(self.server_address[0])
         runtime.running_port = self.server_address[1]
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -428,9 +441,11 @@ class BaseHandler(BaseHTTPRequestHandler):
         # Panel settings are handled before the tailnet write gate on purpose:
         # read-only protects the tailnet, and turning it off again must stay
         # possible from the page that turned it on.
-        if path in ("/api/app/settings", "/api/app/key"):
+        if path in ("/api/app/settings", "/api/app/key", "/api/app/restart"):
             if not self.panel_write():
                 return
+            if path == "/api/app/restart":
+                return self.api(self.restart_panel)
             try:
                 body = self.read_body()
             except Exception as exc:  # noqa: BLE001
@@ -539,6 +554,9 @@ class BaseHandler(BaseHTTPRequestHandler):
                         "port": self.runtime.running_port},
             "restartRequired": appconfig.pending_restart(
                 settings, self.runtime.running_host, self.runtime.running_port),
+            # Without an owner for the socket there is nothing to restart, and a
+            # button that cannot work is worse than no button.
+            "restartSupported": bool(self.runtime.restart),
             "activeReadonly": self.runtime.readonly,
             "activeNeedsKey": bool(self.runtime.requires_key),
             "url": panel_url(self.runtime.running_host, self.runtime.running_port),
@@ -572,6 +590,22 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.apply_panel_settings(merged)
         LOG.info("panel settings saved — %s", appconfig.describe(merged))
         return self.panel_settings_view(saved=True)
+
+    def restart_panel(self) -> Dict[str, Any]:
+        """Ask the socket's owner to rebind, and answer before it does.
+
+        The response carries the address the panel is about to listen on, so the
+        page can follow it (a changed port means a new origin and a new URL).
+        """
+        hook = self.runtime.restart
+        if hook is None:
+            raise PanelError("当前运行方式不支持自重启，请手动重新启动面板",
+                             code="restart_unsupported", status=409)
+        result = dict(hook())
+        result.update({"localClient": self.client_is_local(),
+                       "lanUrl": result.get("lanUrl") or "",
+                       "settingsPath": self.runtime.settings_file})
+        return result
 
     def rotate_panel_key(self) -> Dict[str, Any]:
         if not self.client_is_local():

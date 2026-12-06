@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] — 2026-12-06
+
+Changing the bind address or the port used to mean finding the terminal and
+pressing Ctrl+C. Now the settings page restarts the panel itself.
+
+### Added
+
+* **重启面板** — a button in 面板设置 (in the 监听 card's header, and again in the
+  "changes pending" notice). It closes the listening socket and rebinds to the
+  saved address without touching the process, so the desktop window survives and
+  a running `tailscale` is unaffected. Same port: the page polls until it answers
+  and repaints. New port: the page follows the panel to the new URL, keeping the
+  current route hash. Unsaved edits are saved first; a bind that fails falls back
+  to the old address and the page says so instead of going dark.
+* `POST /api/app/restart` — returns the address it is about to bind, then rebinds
+  ~350 ms later (after the response is written). Guarded by the same
+  `X-Panel`/`Origin`/access-key rules as the rest of `/api/app/*`, and usable in
+  read-only mode, because lockout should not be a one-way door.
+* `tailnet_panel/service.py` — a supervisor that owns the socket: one thread
+  serves whatever server is current, which is what makes an in-place rebind
+  possible for both the CLI and the desktop window (re-exec would orphan one).
+* 9 tests (116 total) for the swap: port move, port kept when set to auto, host
+  widening on the same port, bind failure with fallback, and the guards.
+
+### Changed
+
+* `cli.start_server()` now returns a `PanelService` instead of a
+  `(server, runtime)` tuple — the socket owner is the thing both front ends need.
+* `Runtime` recomputes the `Host` allow-list on rebind (`apply_host`), so changing
+  127.0.0.1 ⇄ 0.0.0.0 does not need a restart of the process.
+
 ## [1.3.0] — 2026-12-06
 
 The panel stops being just a web page: it gets a window you can launch, its own
@@ -198,6 +229,7 @@ First release. The feature set was built and validated against a real
 * The UI is Chinese-only; strings are ready for a locale switch but the switch
   itself does not exist yet.
 
+[1.3.1]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.1
 [1.3.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.3.0
 [1.2.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.2.0
 [1.1.0]: https://github.com/LceAn/tailnet-panel/releases/tag/v1.1.0

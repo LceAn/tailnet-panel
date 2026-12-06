@@ -7,7 +7,7 @@
 
 import { S, emit } from "../state.js";
 import { get, post } from "../api.js";
-import { esc, icon, toast, copy, switchHtml } from "../ui.js";
+import { esc, icon, toast, copy, switchHtml, confirmDialog } from "../ui.js";
 import { setTheme } from "../app.js";
 
 export const meta = {
@@ -20,6 +20,10 @@ export const meta = {
     return `${where} · ${panel.running.host}:${panel.running.port} · v${panel.version}`;
   },
 };
+
+/* restartRequired carries field names; the page should not say "port". */
+const FIELD_LABELS = { host: "监听地址", port: "端口", readonly: "只读模式", theme: "默认主题" };
+const labels = (fields) => fields.map((name) => FIELD_LABELS[name] || name).join("、");
 
 const HOSTS = [
   ["127.0.0.1", "仅本机", "只有这台机器能打开，不需要口令"],
@@ -34,6 +38,7 @@ export async function render(root) {
       <button class="btn sm" id="setReload">${icon("refresh", 12)} 重新读取</button>
       <button class="btn sm primary" id="setSave" disabled>${icon("check", 12)} 保存</button>
     </div>
+    <div id="restartStatus"></div>
     <div id="setBody"><div class="card"><div class="card-body"><div class="sk" style="height:120px"></div></div></div></div>
   </div>`;
 
@@ -70,8 +75,12 @@ function paint(root) {
         <div class="card-head">
           <div class="grow"><h2>${icon("globe", 14)} 监听</h2>
             <p>面板在这台机器的哪个地址上提供服务</p></div>
-          <span class="pill ${pending.length ? "warn" : "outline"}">
-            ${pending.length ? "待重启生效" : "已生效"}</span>
+          <span class="inline-form">
+            <span class="pill ${pending.length ? "warn" : "outline"}">
+              ${pending.length ? "待重启生效" : "已生效"}</span>
+            <button class="btn sm ghost" id="restartBtn2" title="重新绑定监听地址"
+              ${panel.restartSupported ? "" : "disabled"}>${icon("refresh", 12)} 重启</button>
+          </span>
         </div>
         <div class="card-body">
           <div class="field">
@@ -100,8 +109,22 @@ function paint(root) {
           </div>
           <div class="small muted-2" style="margin-top:12px">
             当前实际监听 <span class="mono">${esc(running.host)}:${running.port}</span>
-            ${pending.length ? ` · 保存后需要重启面板：${pending.map(esc).join("、")}` : ""}
           </div>
+          ${pending.length ? `<div class="notice warn">
+            ${icon("alert", 13)}
+            <div class="grow">
+              <div>保存的 <b>${esc(labels(pending))}</b> 还没生效，重启面板后才会监听新地址。</div>
+              <div class="inline-form" style="margin-top:8px">
+                <button class="btn sm primary" id="restartBtn"
+                  ${panel.restartSupported ? "" : "disabled"}>
+                  ${icon("refresh", 12)} 重启面板</button>
+                <span class="small muted-2">只换监听地址，Tailscale 本身不受影响</span>
+              </div>
+            </div>
+          </div>` : `<div class="notice">
+            ${icon("check", 13)}
+            <div class="grow">监听配置已和保存值一致，改完地址再保存就会出现在这里。</div>
+          </div>`}
         </div>
       </div>
 
@@ -186,7 +209,9 @@ function paint(root) {
             <button class="btn sm" id="copyKeyPath">${icon("copy", 12)} 复制设置路径</button>
           </div>
           <div class="small muted-2" style="margin-top:10px">
-            改过监听地址或端口后，把面板关掉重新启动即可生效。
+            ${panel.restartSupported
+              ? "监听地址或端口改完后，在上方「监听」卡片里点「重启」即可生效；端口变了页面会自动跳到新地址。"
+              : "当前运行方式不支持自重启（用 tailnet-panel 或桌面版直接启动才有），请复制启动命令手动重启。"}
           </div>
         </div>
       </div>
@@ -247,6 +272,10 @@ function bind(root) {
   if (lanCopy) lanCopy.addEventListener("click", () => copy(S.panel.lanUrl, "局域网地址已复制"));
   root.querySelector("#copyCmd").addEventListener("click", () => copy(startCommand(), "启动命令已复制"));
   root.querySelector("#copyKeyPath").addEventListener("click", () => copy(S.panel.path, "路径已复制"));
+  ["#restartBtn", "#restartBtn2"].forEach((sel) => {
+    const button = root.querySelector(sel);
+    if (button) button.addEventListener("click", () => restart(root));
+  });
   root.querySelector("#setSave").addEventListener("click", () => save(root));
 }
 
@@ -320,6 +349,153 @@ async function rotateKey(root) {
       <span class="grow">${esc(err.hint || err.message)}</span></div>`;
   }
 }
+
+/* Restarting the panel in place.
+ *
+ * The server answers first and rebinds ~350 ms later, so this side has to drive
+ * the reconnect: same port means "poll until it answers, then repaint"; a new
+ * port means the page is about to be on the wrong origin, so it navigates. */
+async function restart(root) {
+  const panel = S.panel;
+  if (!panel || !panel.restartSupported) return;
+  const dirty = isDirty(root);
+  const target = {
+    host: root.querySelector("#setHost").value,
+    port: Number(root.querySelector("#setPort").value || 0),
+  };
+  const movesPort = target.port && target.port !== panel.running.port;
+
+  const ok = await confirmDialog({
+    title: "重启面板",
+    body: `
+      <p>面板会关闭当前监听、按保存的配置重新打开。</p>
+      <p>正在运行的 Tailscale 和你的设备连接<b>不受影响</b>，只是这个网页会短暂断一下。</p>
+      ${dirty ? "<p>还有没保存的改动，会先保存再重启。</p>" : ""}
+      ${movesPort ? `<p class="warn-text">端口会变成 ${target.port}，页面随后自动跳过去。</p>` : ""}
+      ${!panel.localClient && target.host === "127.0.0.1"
+        ? `<p class="warn-text">改成「仅本机」之后，这台设备上的这个页面会断开，需要到面板所在的电脑上打开。</p>` : ""}`,
+    confirmText: "重启",
+  });
+  if (!ok) return;
+
+  lockButtons(root, true);
+  showStatus(root, "重新加载配置…");
+
+  try {
+    if (dirty) {
+      S.panel = await post("/api/app/settings", payload(root));
+      if (payload(root).theme) setTheme(payload(root).theme, { persist: true });
+    }
+    const info = await post("/api/app/restart", {});
+    await follow(root, info);
+  } catch (err) {
+    lockButtons(root, false);
+    showStatus(root, "", `重启失败：${err.hint || err.message}`, "bad");
+    toast("重启失败：" + (err.hint || err.message), "bad");
+  }
+}
+
+/* Either wait for the same origin to come back, or hand the browser the new URL. */
+async function follow(root, info) {
+  const target = info || {};
+  showStatus(root, "正在重启…");
+
+  if (target.portChanged) {
+    const url = target.url || "";
+    if (!url) return giveUp(root, "面板换了端口，但没拿到新地址，请手动重新打开。");
+    if (!target.localClient && target.loopback) {
+      return giveUp(root, `面板已改为仅本机监听，请在这台电脑上打开 ${url}。`, url);
+    }
+    showStatus(root, `端口已改为 ${target.port}，正在跳到新地址…`, "", "ok",
+      `${esc(url)} · 没跳过去就点这里`);
+    await sleep((target.delayMs || 350) + 900);
+    // Keep the hash: a restart should not also reset which page you were on.
+    location.replace(url + (location.hash || ""));
+    return;
+  }
+
+  if (!target.localClient && target.loopback) {
+    return giveUp(root, `面板已改为仅本机监听，这台设备连不上了。请到面板所在的电脑上打开 ${target.url || ""}。`);
+  }
+
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    await sleep(250);
+    try {
+      await get("/api/health");
+      return settled(root);
+    } catch {
+      /* still down: that is exactly what a restart looks like from here */
+    }
+  }
+  return giveUp(root, "等了一分多钟还没连上，可能新地址绑不上。看看命令行窗口，或点「重新读取」。");
+}
+
+async function settled(root) {
+  try {
+    S.panel = await get("/api/app/settings");
+  } catch {
+    return; /* the page will be reloaded by the caller's next action */
+  }
+  lockButtons(root, false);
+  const pending = S.panel.restartRequired || [];
+  if (pending.length) {
+    showStatus(root, "", `重启没有生效：新地址绑不上，仍运行在 ${S.panel.running.host}:${S.panel.running.port}。看命令行输出确认端口是否被占用。`, "bad");
+    toast("重启没生效，仍用原地址", "warn");
+  } else {
+    showStatus(root, "", "");
+    toast("面板已重启", "ok");
+  }
+  if (S.health) {
+    S.health.readonly = S.panel.activeReadonly;
+    S.health.panel = {
+      host: S.panel.running.host,
+      port: S.panel.running.port,
+      allowLan: S.panel.allowLan,
+      needsKey: S.panel.activeNeedsKey,
+    };
+  }
+  emit("health");
+  paint(root);
+}
+
+function giveUp(root, message, url = "") {
+  lockButtons(root, false);
+  showStatus(root, "", message, "bad", url ? `${esc(url)}` : "");
+  toast("面板没有按时回来", "warn");
+}
+
+function lockButtons(root, locked) {
+  ["#restartBtn", "#restartBtn2", "#setSave"].forEach((sel) => {
+    const button = root.querySelector(sel);
+    if (!button) return;
+    if (locked) button.disabled = true;
+    else if (sel === "#setSave") button.disabled = !isDirty(root);
+    else button.disabled = false;
+  });
+  const reload = root.querySelector("#setReload");
+  if (reload) reload.disabled = locked;
+}
+
+function showStatus(root, busy, message = "", kind = "", extra = "") {
+  const host = root.querySelector("#restartStatus");
+  if (!host) return;
+  if (!busy && !message) {
+    host.innerHTML = "";
+    return;
+  }
+  if (busy && !message) {
+    host.innerHTML = `<div class="notice"><span class="ic-spin">${icon("refresh", 13)}</span>
+      <div class="grow">${esc(busy)}</div></div>`;
+    return;
+  }
+  host.innerHTML = `<div class="notice ${kind === "bad" ? "warn" : ""}">
+    <span class="ic-spin ${busy ? "" : "static"}">${icon(busy ? "refresh" : "alert", 13)}</span>
+    <div class="grow">${esc(busy || message)}${extra ? `<div class="small" style="margin-top:4px">${extra}</div>` : ""}</div>
+  </div>`;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function startCommand() {
   const panel = S.panel;

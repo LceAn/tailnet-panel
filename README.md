@@ -144,10 +144,16 @@ config dir). It never touches your daemon and never goes into git:
 | `theme` | default theme for a fresh browser (`auto` / `light` / `dark`) |
 
 The UI for it is the 面板设置 page in the sidebar; the file is plain JSON, so
-hand-editing works too. **`host` and `port` need a restart**, everything else is
-immediate — the page flags the restart-only fields and hands you a copyable start
-command. CLI flags beat the saved file (`--port` / `--host` apply to that run
-only).
+hand-editing works too. `readonly` and `theme` take effect on save; **`host` and
+`port` need the 重启 button** in the 监听 card, which closes the old socket and
+rebinds without you hunting for the terminal:
+
+* same port — the page waits for it to answer, then repaints;
+* new port — the page follows the panel to the new URL, route included;
+* bind fails (port taken) — it falls back to the old address and says why;
+* unsaved edits — saved first, then restarted.
+
+CLI flags still beat the saved file (`--port` / `--host` apply to that run only).
 
 Binding `0.0.0.0` does not mean open season: loopback clients (`127.0.0.1` /
 `::1`) never need a password, every other device gets a login page first and a
@@ -249,6 +255,7 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `GET` | `/api/health` | version, demo/readonly flags, resolved binary, config path, panel listen state |
 | `GET`/`POST` | `/api/app/settings` | the panel's own config (`panel.json`): read, save, plus which fields need a restart |
 | `POST` | `/api/app/key` | rotate the LAN access key (local clients only; the new key is returned once) |
+| `POST` | `/api/app/restart` | apply a new bind address/port: answers with the target, then rebinds in place (falls back on failure) |
 | `POST` | `/api/app/login` | exchange the key for a cookie from a LAN client (`HttpOnly`, `SameSite=Strict`) |
 | `GET` | `/api/status?force=1` | normalised `tailscale status` |
 | `GET` | `/api/netcheck` | parsed `tailscale netcheck` (cached 120 s) |
@@ -273,7 +280,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 107 tests, no deps, no network
+python -m unittest discover -s tests -v          # 116 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data
@@ -291,6 +298,7 @@ tailnet_panel/
   config.py        per-user token config, atomic 0600 writes (tested)
   appconfig.py     panel.json + LAN access-key policy (tested)
   desktop.py       desktop shell: server + app-mode window, exits with the window
+  service.py       owns the listening socket: in-place rebind for the 重启 button
   errors.py        error -> {code, hint, status} mapping
   demo.py          synthetic backends for --demo and screenshots
   web/             index.html + css/ (design tokens) + js/ (ES modules, no build step)

@@ -131,7 +131,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `openBrowser` | 命令行启动时是否自动打开浏览器                                        |
 | `theme`       | 新浏览器首次打开时的默认主题（`auto` / `light` / `dark`）                |
 
-界面在侧栏「面板设置」，也可以直接编辑文件。**监听地址和端口改完要重启面板**，其余立即生效；页面会标出「待重启生效」并给出一行可复制的启动命令。命令行参数优先于这里的保存值（`--port` / `--host` 只影响本次运行）。
+界面在侧栏「面板设置」，也可以直接编辑文件。只读模式、默认主题保存后立即生效；**监听地址和端口要在「监听」卡片里点「重启」**——面板会自己关掉旧监听、按保存值重新绑定，不用去找命令行窗口：
+
+- 端口没变：页面自己等它回来，然后刷新显示；
+- 端口变了：页面自动跳到新地址（路由不丢），没跳过去也给一个可点的链接；
+- 新地址绑不上（比如端口被占）：自动退回原地址，并告诉你为什么；
+- 还有没保存的改动：先保存再重启。
+
+命令行参数优先于这里的保存值（`--port` / `--host` 只影响本次运行）。
 
 绑 `0.0.0.0` 不等于裸奔：本机（`127.0.0.1` / `::1`）访问永远免口令，其他设备一律先过登录页，口令错就 401；口令用常量时间比较，且只能在本机页面看到、不接受从接口写入口令。
 
@@ -204,6 +211,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `GET`                 | `/api/health`                     | 版本、demo/只读标记、解析到的二进制路径、配置路径、面板监听状态          |
 | `GET`/`POST`          | `/api/app/settings`               | 面板自身配置（`panel.json`）：读、保存、返回「需重启」字段    |
 | `POST`                | `/api/app/key`                    | 重置局域网访问口令（仅本机，返回一次新口令）                        |
+| `POST`                | `/api/app/restart`                | 换监听地址/端口：先回新地址，再原地重绑（失败退回原地址） |
 | `POST`                | `/api/app/login`                  | 局域网客户端用口令换 cookie（`HttpOnly`、`SameSite=Strict`） |
 | `GET`                 | `/api/status?force=1`             | 归一化后的 `tailscale status`                  |
 | `GET`                 | `/api/netcheck`                   | 解析后的 `tailscale netcheck`（缓存 120 秒）       |
@@ -228,7 +236,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 107 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 116 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态
@@ -246,6 +254,7 @@ tailnet_panel/
   config.py        用户配置（令牌）、原子 0600 写入（有测试）
   appconfig.py     面板自身配置 panel.json + 局域网口令策略（有测试）
   desktop.py       桌面外壳：起服务 + 应用模式窗口 + 关窗退出
+  service.py       监听套接字托管：原地重绑/重启，供「重启」按钮用
   errors.py        错误 → {code, hint, status}
   demo.py          演示用合成后端，截图也靠它
   web/             index.html + css/（设计 token）+ js/（ES 模块，无构建步骤）

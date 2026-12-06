@@ -21,11 +21,10 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from . import __version__, appconfig, cli
 from .config import config_dir
@@ -203,45 +202,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         return open_window(url, args) or 0
 
     try:
-        server, runtime = cli.start_server(args, settings)
+        service = cli.start_server(args, settings)
     except OSError as exc:
         print("cannot start server: %s" % exc, file=sys.stderr)
         return 2
 
-    url = "http://127.0.0.1:%d" % runtime.running_port
-    thread = threading.Thread(target=server.serve_forever,
-                              kwargs={"poll_interval": 0.2}, daemon=True)
-    thread.start()
+    url = service.url()
 
     print("Tailnet Panel %s — %s" % (__version__, url),
           file=sys.stderr)
 
     if not args.window:
         try:
-            while thread.is_alive():
-                time.sleep(0.5)
+            service.wait()
         except KeyboardInterrupt:
             pass
         finally:
-            shutdown(server)
+            service.stop()
         return 0
 
     try:
         code = open_window(url, args)
     finally:
-        shutdown(server)
+        service.stop()
     return code
-
-
-def shutdown(server: Any) -> None:
-    try:
-        server.shutdown()
-    except Exception:  # noqa: BLE001 - already stopped
-        pass
-    try:
-        server.server_close()
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def open_window(url: str, args: argparse.Namespace) -> int:
