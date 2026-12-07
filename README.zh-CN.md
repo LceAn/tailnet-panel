@@ -66,7 +66,7 @@ MCP：把面板的能力借给别的工具，令牌按权限细分 —— 官方
 | **访问策略**  | 需要        | HuJSON 编辑器（语法高亮、行号、自动换行）；校验草稿不落盘；**模拟**某用户或 `IP:端口` 会被哪些规则命中，并跳到对应行；实时结构大纲；常用片段插入；保存带 ETag 冲突保护 |
 | **账户**    | 需要        | 成员列表、访问密钥（新建 / 吊销）、tailnet 全局设置（审批、自动更新、HTTPS、流日志、密钥有效期）、Webhook；**API 令牌本身在「面板设置」里** |
 | **本机设置**  | 不需要       | 连接/断开、切换出口节点、宣告子网路由、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、自动更新、`whois` 反查         |
-| **MCP**   | 不需要       | 面板自己变成一个 MCP 服务：建令牌、**按权限细分**（读 / 改设备 / 删设备 / 改策略 / 改 DNS）、给客户端复制配置；Tailscale API Key 留在这台机器上 |
+| **MCP**   | 不需要       | 两件事：**中枢**（把外部 MCP 服务接到这里，凭据只留本机，按 Profile 分组、按账号区分）、面板自己的 MCP 服务（建令牌、按权限细分、复制客户端配置）；Tailscale API Key 不出这台机器 |
 | **日志**    | 不需要       | 每一次写操作、登录与 MCP 调用：时间、来源、动作、对象、结果、耗时、IP；可筛选、搜索、清空，写入 `operations.log`                           |
 | **面板设置**  | 不需要       | **账户**（令牌状态、换令牌、多账户形状的列表）、**Web 访问开关**、监听地址（仅本机 / 局域网）、端口、局域网访问口令、只读模式、默认主题、检查更新开关、配置文件位置与启动命令 |
 | **关于**    | 不需要       | 版本与运行方式、Python/系统、已运行时长、令牌与设置文件路径、Tailscale 客户端版本、一键复制诊断信息；更新检查（说明 + 各产物下载链接 + 忽略此版本），以及项目链接 |
@@ -298,6 +298,43 @@ Bearer 令牌；两边干的每件事都写进同一个日志。
 - 令牌**只能在本机创建**（局域网会话即使有口令也不能签发），这样凭据不会从远程页面流出去。
 - 每个调用都进「日志」页，带令牌名——"是谁把设备删了"有答案。
 
+## 中枢：一个令牌，多个上游，多个账号
+
+上面那节是把**面板的能力**借出去。中枢是反方向：把**别人的 MCP 服务**接进来，让这台机器
+成为所有 agent 的唯一出口。解决的痛点是具体的——两个 GitHub 账号、三台设备，不想每台
+每账号都去开一个 PAT，也不想为了改个 repo 先给 agent 装一套 GitHub MCP。
+
+三个对象，就这些：
+
+| 对象 | 是什么 | 为什么这么分 |
+| --- | --- | --- |
+| **账号**（binding）| 一个上游 + 一份凭据 | 两个 GitHub 账号 = 两条绑定，同一个地址、不同令牌 |
+| **Profile** | 一组账号 + 只读开关 | 客户端连的是 Profile，不是账号 |
+| **令牌** | 绑到某个 Profile 的 `tnpmcp_…` | 一台设备一个，丢了只撤销那一个 |
+
+1. MCP 页 →「添加账号」：选类型（GitHub / Cloudflare / 其他）、填标识（如 `gh-work`）、
+   粘 PAT，点「测试」会用真实凭据调一次 `tools/list` —— 通了才说明能连；
+2. 「新建 Profile」：勾上要一起用的账号，比如同时勾 `gh-work` 和 `gh-home`；
+3. 「新建令牌」：用途选「中枢 · 开发」，拿到 `tnpmcp_…`；
+4. 客户端指向 `https://<本机>.<tailnet>.ts.net/mcp/p/dev`，头里放 `Authorization: Bearer tnpmcp_…`。
+
+几条设计上的取舍，值得知道：
+
+- **收窄是两层的。** Profile 决定哪些工具**出现在列表里**；同时凭据本身也被收窄
+  ——GitHub 支持 `X-MCP-Readonly`、`X-MCP-Toolsets`、`X-MCP-Exclude-Tools`，所以就算令牌
+  泄漏，上游也只认那点权限。只在本地过滤等于门锁装在客厅。
+- **多账号不打架。** 一个 Profile 里有两个以上账号时，工具名带前缀
+  （`gh-work__list_repos` / `gh-home__list_repos`）；只传一个 `account` 参数也认。
+- **一个账号坏了不影响别人。** 连不上的绑定会被跳过并在错误里点名，只有整个 Profile
+  都连不上时 `tools/list` 才失败。
+- **凭据不出这台机器。** `hub.json` 与 `config.json` 同级、同一套原子写入；接口只返回
+  「已设置 + 末四位」。明文落盘仍是明文，keyring / 1Password 引用是 1.9.0 的事。
+- **中枢不替你改系统。** 「其他设备怎么连」里给的是 `tailscale serve --bg --https=443
+  http://127.0.0.1:8724` 这条命令，需要你自己执行一次：它改的是系统状态、可能要提权，
+  不该是打开一个页面的副作用。执行后你得到真证书的 HTTPS、不开端口、tailnet ACL 直接生效。
+- **令牌是一把钥匙开一扇门。** 中枢令牌调不了面板自己的工具，面板令牌也开不了 Profile，
+  报错会直接说这个令牌该去哪。
+
 ## 日志
 
 「日志」页记的是**写操作、登录与 MCP 调用**，浏览不记：
@@ -362,6 +399,11 @@ Bearer 令牌；两边干的每件事都写进同一个日志。
 | `POST`                | `/mcp`                            | MCP 端点：JSON-RPC 2.0，`Authorization: Bearer tnpmcp_…`，无状态 HTTP |
 | `GET`                 | `/api/mcp`                        | MCP 状态：开关、端点、权限、工具清单、令牌列表（不含密钥） |
 | `POST`                | `/api/mcp/token`                  | 新建令牌（仅本机），返回一次明文；`DELETE /api/mcp/token?id=` 撤销 |
+| `POST`                | `/mcp/p/<profile>`                | 中枢端点：和 `/mcp` 同一套协议，工具换成该 Profile 下各账号的；令牌必须绑到这个 Profile |
+| `GET`                 | `/api/hub`                        | 中枢状态：账号（凭据只给末四位）、Profile 与端点、`serve` 命令 |
+| `POST`                | `/api/hub/binding` · `/api/hub/profile` | 新建/更新账号与 Profile（仅本机）                  |
+| `DELETE`              | `/api/hub/binding?id=` · `/api/hub/profile?id=` | 删除；删账号会连带清理引用它的 Profile，并在响应里点名 |
+| `POST`                | `/api/hub/test?id=`               | 用真实凭据调一次上游 `tools/list`，返回工具数与耗时         |
 | `GET`/`DELETE`        | `/api/log?limit=&kind=&q=`        | 操作日志：`kind` 取 `panel`/`mcp`/`error`；DELETE 清空 |
 
 错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
@@ -369,7 +411,7 @@ Bearer 令牌；两边干的每件事都写进同一个日志。
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 250 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 285 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态
@@ -399,7 +441,9 @@ tailnet_panel/
 
 - 其它设备只能读不能改：任何**远端**设备的写操作都必须有控制面令牌。
 - 设备 posture 条件只能读（通过 `attributes`），接口本身没有写入口。
-- 没做 Taildrop、文件传输、`tailscale serve/funnel`。
+- 没做 Taildrop、文件传输、`tailscale serve/funnel`。中枢页会给出 `tailscale serve` 命令，但**不会替你执行**——那改的是系统状态，还要提权。
+- 中枢的上游凭据明文存在 `hub.json`（权限 `0600`，与 `config.json` 同级）；接 keyring 与 1Password 引用是 1.9.0。
+- 中枢目前只跑在面板进程里：关掉窗口，`/mcp/p/…` 一起下线。常驻的 `paneld` 在 1.8.0。
 - 需要支持这些子命令的 `tailscale`（1.30+）。
 - 桌面版依赖机器上已有的 Edge / Chrome / Chromium 家族浏览器（只用于开窗口）；一个都没有时退回系统默认浏览器。想完全自带的 WebView 需要装 `pywebview`，为了保持零依赖没有走这条。
 - 界面目前只有中文。

@@ -1,5 +1,12 @@
 # 扩展架构：从一个 tailnet 面板到多能力面板
 
+> **2026-12-07 更新：方向调整。** 用户定下「不重写已有的 MCP 服务器，只做代理」。所以
+> 下面这份「每个厂商写一个原生 provider」的方案，只适用于**没有上游 MCP 的厂商**
+> （目前只有 Tailscale 自己）。Cloudflare、GitHub 这类已经有官方 MCP 的，改为在
+> `docs/hub-design.md` 的 upstream / binding / profile 模型里代理，不在这里写 provider。
+> 本文保留的价值：provider/account/capability 的拆分、配置 v2 的形状、MCP 命名空间与
+> scope 兼容策略——这三块在新设计里仍然成立。
+
 这份文档回答一个问题：以后要接 Cloudflare（或别的什么）时，代码长什么样，才不会
 变成第二个 `server.py`。
 

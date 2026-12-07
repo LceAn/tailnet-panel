@@ -52,7 +52,7 @@ Grouping is only classification — 访问策略 still disappears without a toke
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks. The API token itself is configured in **面板设置** — it is panel configuration, not tailnet content |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
-| **MCP** | no | The panel itself becomes an MCP server: mint tokens, **scoped per capability** (read / devices:write / devices:delete / policy:write / dns:write), copy a client config — the Tailscale API key never leaves this machine |
+| **MCP** | no | Two directions: the **hub** (front other MCP servers, keep their credentials on this machine, group them into profiles, split them by account) and the panel's own MCP server (mint scoped tokens, copy a client config) — the Tailscale API key never leaves this machine |
 | **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter, search, clear; persisted to `operations.log` |
 | **面板设置 / Panel settings** | no | **Account** (token state, rotate, a row-per-account list), **Web access switch**, bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
 | **关于 / About** | no | Version and install shape, Python and platform, uptime, where `config.json` / `panel.json` live, the Tailscale client it found, a copyable diagnostic block; the update check (release notes, assets with sizes, 忽略 this version) and project links |
@@ -376,6 +376,55 @@ Details worth knowing:
 - Every call lands in the 日志 page with the token's name, so "which client
   deleted that device" is answerable.
 
+## The hub: one token, many upstreams, several accounts
+
+The section above lends out **this panel's** capabilities. The hub is the other
+direction: it pulls **someone else's MCP servers** in, so this machine becomes the
+single exit point for every agent. The pain it names is concrete — two GitHub
+accounts, three machines, and no wish to mint a PAT per machine per account, nor
+to install a GitHub MCP just to open an issue.
+
+Three objects, and no more:
+
+| Object | What it is | Why the split |
+| --- | --- | --- |
+| **binding** | one upstream plus one credential | two GitHub accounts = two bindings, same URL, different tokens |
+| **profile** | a set of bindings plus a read-only switch | a client connects to a profile, never to an account |
+| **token** | a `tnpmcp_…` bound to one profile | one per device, so losing one costs a revocation |
+
+1. MCP page → 添加账号: pick a kind (GitHub / Cloudflare / generic), an id
+   (`gh-work`), paste the PAT. 测试 calls the real `tools/list` — if it does not
+   pass, nothing else will.
+2. 新建 Profile: tick the accounts that belong together, e.g. `gh-work` and
+   `gh-home`.
+3. 新建令牌: target "中枢 · 开发", copy the secret.
+4. Point the client at `https://<host>.<tailnet>.ts.net/mcp/p/dev` with
+   `Authorization: Bearer tnpmcp_…`.
+
+The choices worth knowing about:
+
+- **Narrowing happens twice.** The profile decides which tools are *advertised*;
+  the credential itself is narrowed upstream (GitHub: `X-MCP-Readonly`,
+  `X-MCP-Toolsets`, `X-MCP-Exclude-Tools`). Filtering only locally is a padlock
+  on the living-room door — a leaked token would still do everything.
+- **Accounts do not collide.** With two or more bindings, tool names are prefixed
+  (`gh-work__list_repos`); a bare name plus `"account": "gh-work"` also resolves.
+- **One broken account does not blind the rest.** Unreachable bindings are
+  skipped and named in the error; `tools/list` only fails when the whole profile
+  is down.
+- **Credentials never leave the machine.** `hub.json` sits next to `config.json`
+  and goes through the same atomic `0600` writer; the API returns "set + last four"
+  and never the secret. Plaintext on disk is still plaintext — keyring and
+  1Password references are 1.9.0.
+- **The hub does not change your system.** "其他设备怎么连" shows
+  `tailscale serve --bg --https=443 http://127.0.0.1:8724` and you run it once:
+  it mutates system state and may need elevation, which should not be a side
+  effect of opening a page. What you get is real-certificate HTTPS without
+  opening a port, with the tailnet ACL applying.
+- **A token is a key to one door.** A hub token cannot call the panel's own
+  tools, and a panel token cannot open a profile; the error says which door the
+  token belongs to.
+
 ## Logging
 
 The 日志 page records **writes, logins and MCP calls** — browsing writes nothing:
@@ -441,6 +490,11 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `POST` | `/mcp` | the MCP endpoint: JSON-RPC 2.0, `Authorization: Bearer tnpmcp_…`, stateless HTTP |
 | `GET` | `/api/mcp` | MCP state: switch, endpoint, scopes, tools, tokens (never secrets) |
 | `POST` | `/api/mcp/token` | mint a token (local clients only), returned once; `DELETE /api/mcp/token?id=` revokes |
+| `POST` | `/mcp/p/<profile>` | hub endpoint: same protocol as `/mcp`, tools are the union of that profile's accounts; the token must be bound to it |
+| `GET` | `/api/hub` | hub state: bindings (credential tail only), profiles with endpoints, the `serve` command |
+| `POST` | `/api/hub/binding` · `/api/hub/profile` | create or update an account or a profile (local clients only) |
+| `DELETE` | `/api/hub/binding?id=` · `/api/hub/profile?id=` | delete; removing an account prunes profiles that referenced it and names them in the response |
+| `POST` | `/api/hub/test?id=` | one real `tools/list` against the upstream; returns the tool count and the round-trip time |
 | `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`error`; DELETE clears it |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
@@ -448,7 +502,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 250 tests, no deps, no network
+python -m unittest discover -s tests -v          # 285 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data
@@ -483,7 +537,13 @@ the relevant backend class, and a case in `tests/test_server.py`.
   the API exposes no write path for them.
 * `tailscale serve/funnel` and Taildrop have no control-plane or CLI surface that
   is safe to wrap from a local panel.
-* Taildrop, file transfer and `tailscale serve/funnel` are not exposed.
+* Taildrop, file transfer and `tailscale serve/funnel` are not exposed. The hub
+  page prints the `tailscale serve` command but **does not run it** — that changes
+  system state and may need elevation.
+* Hub credentials sit in `hub.json` in plaintext (mode `0600`, next to
+  `config.json`); keyring and 1Password references are 1.9.0.
+* The hub lives inside the panel process: close the window and `/mcp/p/…` goes
+  with it. A resident `paneld` is 1.8.0.
 * Requires a `tailscale` binary that speaks the documented subcommands (1.30+).
 * The desktop window needs an Edge/Chrome/Chromium-family browser on the machine
   (it is only used to draw the window); without one it falls back to the default

@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, appconfig, update
 from . import audit as audit_mod
+from . import hub as hub_mod
 from . import mcp as mcp_mod
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
@@ -128,6 +129,7 @@ class Runtime:
                  updates: Optional[update.UpdateChecker] = None,
                  audit: Optional[audit_mod.AuditLog] = None,
                  mcp_tokens: Optional[mcp_mod.TokenStore] = None,
+                 hub_store: Optional[hub_mod.HubStore] = None,
                  desktop: bool = False) -> None:
         self.backend = backend
         self.cp = controlplane
@@ -165,8 +167,11 @@ class Runtime:
             audit = audit_mod.AuditLog(None if demo else audit_mod.default_path())
         if mcp_tokens is None:
             mcp_tokens = mcp_mod.TokenStore(None if demo else mcp_mod.default_path())
+        if hub_store is None:
+            hub_store = hub_mod.HubStore(None if demo else hub_mod.default_path())
         self.audit = audit
         self.mcp = mcp_tokens
+        self.hub = hub_store
         # Set by whoever owns the listening socket (see service.PanelService).
         # With it the panel can apply a new bind address without the operator
         # hunting down the terminal, so a missing hook is a real limitation and
@@ -540,13 +545,17 @@ class BaseHandler(BaseHTTPRequestHandler):
                           ensure_ascii=False).encode("utf-8")
         self.send_payload(status, body, "application/json; charset=utf-8")
 
-    def handle_mcp(self) -> None:
+    def handle_mcp(self, profile_id: str = "") -> None:
         """The MCP endpoint: one JSON-RPC POST, one JSON answer.
 
         No session id and no SSE stream — this is the stateless form of the
         streamable HTTP transport, which is all a local tool needs. Auth is a
         panel token, not the panel's access key: the key is for humans at a
         browser, the token is for programs and carries its own scopes.
+
+        ``profile_id`` non-empty means this is the hub (``/mcp/p/<profile>``):
+        the token must be bound to that exact profile, because a device token
+        for "work" has no business reading "personal".
         """
         if not self.host_allowed():
             return self.send_mcp_error(403, "Host 头不在允许列表内")
@@ -554,6 +563,13 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.send_mcp_error(403, "跨站请求被拒绝")
         if not self.runtime.settings.get("mcp", True):
             return self.send_mcp_error(403, "MCP 服务已在面板设置里关闭")
+
+        profile = None
+        if profile_id:
+            profile = self.runtime.hub.profile(profile_id)
+            if profile is None:
+                return self.send_mcp_error(
+                    404, "没有名为 %s 的 Profile" % profile_id, code=-32602)
 
         entry = self.runtime.mcp.verify(self.bearer())
         if entry is None:
@@ -567,6 +583,22 @@ class BaseHandler(BaseHTTPRequestHandler):
                               extra={"WWW-Authenticate": 'Bearer realm="tailnet-panel"'})
             return
 
+        bound = entry.get("profile") or ""
+        if bound != profile_id:
+            # A token is a key to one door. Saying which door keeps the failure
+            # actionable instead of looking like a broken credential.
+            if profile_id and bound:
+                message = "这个令牌绑定的是 Profile「%s」，不能访问「%s」" % (bound, profile_id)
+            elif profile_id:
+                message = "这是一个面板令牌，只能访问 /mcp，不能用于中枢 Profile"
+            else:
+                message = ("这个令牌绑定到中枢 Profile「%s」，请访问 /mcp/p/%s"
+                           % (bound, bound))
+            self.record("auth.mcp", actor=entry.get("name") or "mcp", source="mcp",
+                        result="error", error=message,
+                        detail={"profile": profile_id, "tokenProfile": bound})
+            return self.send_mcp_error(403, message, code=-32003)
+
         try:
             raw = self.read_raw()
         except PanelError as exc:
@@ -579,7 +611,10 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.send_mcp_error(400, "请求体不是合法 JSON", code=-32700)
 
         self.runtime.mcp.touch(entry["id"])
-        reply = mcp_mod.handle(self.runtime, entry, payload, self.client_ip())
+        if profile is not None:
+            reply = hub_mod.handle(self.runtime, entry, profile, payload, self.client_ip())
+        else:
+            reply = mcp_mod.handle(self.runtime, entry, payload, self.client_ip())
         if reply is None:  # notifications only
             self.send_payload(202, b"", "application/json; charset=utf-8")
             return
@@ -598,9 +633,14 @@ class BaseHandler(BaseHTTPRequestHandler):
             scopes = [scopes]
         if not isinstance(scopes, list):
             scopes = []
-        entry, secret = self.runtime.mcp.create(str(body.get("name") or ""), scopes)
+        profile = str(body.get("profile") or "").strip()
+        if profile and self.runtime.hub.profile(profile) is None:
+            raise PanelError("没有名为 %s 的 Profile" % profile,
+                             code="bad_request", status=400)
+        entry, secret = self.runtime.mcp.create(str(body.get("name") or ""), scopes, profile)
         self.record("mcp.token.create", target=entry["name"],
-                    detail={"scopes": entry["scopes"], "prefix": entry["prefix"]})
+                    detail={"scopes": entry["scopes"], "profile": entry["profile"],
+                            "prefix": entry["prefix"]})
         return {"ok": True, "token": secret, "entry": entry}
 
     def revoke_mcp_token(self, query: Dict[str, list]) -> Dict[str, Any]:
@@ -613,6 +653,66 @@ class BaseHandler(BaseHTTPRequestHandler):
             raise PanelError("令牌不存在或已撤销", code="not_found", status=404)
         self.record("mcp.token.revoke", target=(entry or {}).get("name") or token_id)
         return {"ok": True}
+
+    # --------------------------------------------------------------------- hub
+    def hub_view(self) -> Dict[str, Any]:
+        return hub_mod.view(self.runtime)
+
+    def _hub_write_guard(self) -> None:
+        # Same reasoning as token minting: a LAN browser that guessed the access
+        # key should not get to add a credential the panel will then inject.
+        if not self.client_is_local():
+            raise PanelError("中枢配置只能在本机修改", code="forbidden", status=403)
+
+    def save_hub_binding(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        entry = self.runtime.hub.save_binding(body)
+        self.record("hub.binding.save", target=entry["id"],
+                    detail={"kind": entry["kind"], "readonly": entry["readonly"],
+                            "credentialSet": entry["credentialSet"]})
+        return {"ok": True, "binding": entry}
+
+    def save_hub_profile(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        entry = self.runtime.hub.save_profile(body)
+        self.record("hub.profile.save", target=entry["id"],
+                    detail={"bindings": entry["bindings"], "readonly": entry["readonly"]})
+        return {"ok": True, "profile": entry}
+
+    def drop_hub(self, kind: str, query: Dict[str, list]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        ident = (query.get("id", [""])[0] or "").strip()
+        if not ident:
+            raise PanelError("缺少 id", code="bad_request", status=400)
+        if kind == "binding":
+            before = {item["id"] for item in self.runtime.hub.profiles()}
+            changed = self.runtime.hub.remove_binding(ident)
+            after = {item["id"] for item in self.runtime.hub.profiles()}
+            action = "hub.binding.remove"
+            dropped = sorted(before - after)
+        else:
+            changed = self.runtime.hub.remove_profile(ident)
+            action = "hub.profile.remove"
+            dropped = []
+        if not changed:
+            raise PanelError("不存在：%s" % ident, code="not_found", status=404)
+        self.record(action, target=ident, detail={"profilesRemoved": dropped})
+        return {"ok": True, "profilesRemoved": dropped}
+
+    def test_hub_binding(self, query: Dict[str, list]) -> Dict[str, Any]:
+        """One fresh ``tools/list`` — the only way to know a PAT works."""
+        self._hub_write_guard()
+        ident = (query.get("id", [""])[0] or "").strip()
+        binding = self.runtime.hub.binding(ident)
+        if binding is None:
+            raise PanelError("没有这个绑定", code="not_found", status=404)
+        try:
+            result = hub_mod.test_binding(binding)
+        except hub_mod.UpstreamError as exc:
+            self.record("hub.binding.test", target=ident, result="error", error=str(exc))
+            raise PanelError("上游返回错误：%s" % exc, code="upstream_error", status=502)
+        self.record("hub.binding.test", target=ident, detail={"tools": result["count"]})
+        return result
 
     # --------------------------------------------------------------------- log
     def log_view(self, query: Dict[str, list]) -> Dict[str, Any]:
@@ -660,7 +760,7 @@ class BaseHandler(BaseHTTPRequestHandler):
 
         # Streamable HTTP: a GET would open an SSE stream, which this server does
         # not offer. Saying so with the right status is what the spec asks for.
-        if path == "/mcp":
+        if path == "/mcp" or path.startswith("/mcp/p/"):
             return self.send_payload(
                 405,
                 json.dumps({"jsonrpc": "2.0", "id": None,
@@ -713,6 +813,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/local/whois": lambda: self.whois(query),
             "/api/ping": lambda: self.ping(query),
             "/api/mcp": self.mcp_view,
+            "/api/hub": self.hub_view,
             "/api/log": lambda: self.log_view(query),
         }
         handler = routes.get(path)
@@ -730,8 +831,11 @@ class BaseHandler(BaseHTTPRequestHandler):
 
         # MCP is a program-to-program endpoint: it authenticates with a bearer
         # token, not with the browser rules (X-Panel, same-origin, cookie).
-        if path == "/mcp":
-            return self.handle_mcp()
+        if path == "/mcp" or path.startswith("/mcp/p/"):
+            profile_id = path[len("/mcp/p/"):].strip("/") if path.startswith("/mcp/p/") else ""
+            if "/" in profile_id:
+                return self.send_mcp_error(404, "没有这个 Profile", code=-32602)
+            return self.handle_mcp(profile_id)
 
         # Login has to run before the write gate: the caller has no key yet, and
         # read-only mode must not make it impossible to get back in.
@@ -748,11 +852,16 @@ class BaseHandler(BaseHTTPRequestHandler):
         # read-only protects the tailnet, and turning it off again must stay
         # possible from the page that turned it on.
         if path in ("/api/app/settings", "/api/app/key", "/api/app/restart",
-                    "/api/mcp/token"):
+                    "/api/mcp/token", "/api/hub/binding", "/api/hub/profile",
+                    "/api/hub/test"):
             if not self.panel_write():
                 return
             if path == "/api/app/restart":
                 return self.api(lambda: self.audited("panel.restart", self.restart_panel))
+            if path == "/api/hub/test":
+                # A POST because it has a side effect worth auditing, but the
+                # binding id travels in the query string.
+                return self.api(lambda: self.test_hub_binding(query))
             try:
                 body = self.read_body()
             except Exception as exc:  # noqa: BLE001
@@ -764,6 +873,10 @@ class BaseHandler(BaseHTTPRequestHandler):
                     detail={"fields": sorted(body)}))
             if path == "/api/mcp/token":
                 return self.api(lambda: self.create_mcp_token(body))
+            if path == "/api/hub/binding":
+                return self.api(lambda: self.save_hub_binding(body))
+            if path == "/api/hub/profile":
+                return self.api(lambda: self.save_hub_profile(body))
             return self.api(lambda: self.audited("panel.key", self.rotate_panel_key))
 
         if not self.require_write():
@@ -864,11 +977,16 @@ class BaseHandler(BaseHTTPRequestHandler):
         # Revoking a credential and clearing the record of past actions are
         # panel-level operations, not tailnet writes: they must work even when
         # the panel is in read-only mode.
-        if url.path in ("/api/mcp/token", "/api/log"):
+        if url.path in ("/api/mcp/token", "/api/log",
+                        "/api/hub/binding", "/api/hub/profile"):
             if not self.panel_write():
                 return
             if url.path == "/api/log":
                 return self.api(self.clear_log)
+            if url.path == "/api/hub/binding":
+                return self.api(lambda: self.drop_hub("binding", query))
+            if url.path == "/api/hub/profile":
+                return self.api(lambda: self.drop_hub("profile", query))
             return self.api(lambda: self.revoke_mcp_token(query))
 
         if not self.require_write():
@@ -953,6 +1071,7 @@ class BaseHandler(BaseHTTPRequestHandler):
                 "settings": self.runtime.settings_file,
                 "audit": self.runtime.audit.path,
                 "mcp": self.runtime.mcp.path,
+                "hub": self.runtime.hub.path,
                 "web": str(WEB_DIR),
             },
             "tailscale": tailscale,

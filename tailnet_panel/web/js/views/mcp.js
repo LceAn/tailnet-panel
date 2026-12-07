@@ -1,9 +1,9 @@
-/* MCP: let other tools work with the tailnet through this panel.
+/* MCP: let other tools work with the tailnet — and, through the hub, with the
+ * other services this machine holds credentials for.
  *
  * The page has one job beyond CRUD: make the permission model obvious. A token
- * is not a password, it is a set of capabilities, and the tool list shows which
- * capability each tool needs — so "why can't my agent delete a device" answers
- * itself.
+ * is not a password, it is a key to one door, and the page always says which
+ * door: the panel's own tools, or one hub profile.
  */
 
 import { S } from "../state.js";
@@ -15,9 +15,11 @@ export const meta = {
   title: "MCP",
   subtitle: () => {
     const view = S.mcp;
-    if (!view) return "把面板的能力借给其他工具，不必交出 Tailscale API Key";
+    if (!view) return "把面板的能力借给其他工具，不必交出 API Key";
     if (!view.enabled) return "已关闭 · 打开后其他工具才能连接";
-    return `${view.count} 个令牌 · ${view.tools.length} 个工具 · ${view.endpoint}`;
+    const hubCount = (S.hub && S.hub.profiles || []).length;
+    const tail = hubCount ? ` · 中枢 ${hubCount} 个 Profile` : "";
+    return `${view.count} 个令牌 · ${view.tools.length} 个工具${tail}`;
   },
 };
 
@@ -29,7 +31,9 @@ export async function render(root) {
 
 async function load(root) {
   try {
-    S.mcp = await get("/api/mcp");
+    const [mcp, hub] = await Promise.all([get("/api/mcp"), get("/api/hub")]);
+    S.mcp = mcp;
+    S.hub = hub;
   } catch (err) {
     root.innerHTML = `<div class="card"><div class="card-body">
       <div class="result-line bad">${icon("alert", 14)}
@@ -42,6 +46,7 @@ async function load(root) {
 
 function paint(root) {
   const view = S.mcp;
+  const hubView = S.hub || { bindings: [], profiles: [], kinds: [] };
   const tools = view.tools || [];
   const scopes = view.scopes || [];
   const tokens = view.tokens || [];
@@ -56,66 +61,12 @@ function paint(root) {
   }, null, 2);
 
   root.innerHTML = `<div class="stack">
+    ${hubCard(hubView)}
+    ${panelCard(view, snippet)}
+    ${tokenCard(view, tokens)}
     <div class="card">
-      <div class="card-head">
-        <div class="grow">
-          <h2>${icon("code", 14)} MCP 服务</h2>
-          <p>其他工具在这里调用面板，用的是面板签发的令牌；Tailscale 的 API Key 始终只留在这台机器上</p>
-        </div>
-        ${switchHtml("mcpToggle", view.enabled, false, view.enabled ? "关闭 MCP" : "打开 MCP")}
-      </div>
-      <div class="card-body" style="padding-top:0">
-        <div class="field">
-          <label>端点</label>
-          <div class="inline-form">
-            <input class="input mono grow" id="mcpEndpoint" value="${esc(view.endpoint)}" readonly spellcheck="false">
-            <button class="btn sm" id="copyEndpoint">${icon("copy", 12)} 复制</button>
-          </div>
-          <div class="hint">只支持 POST（JSON-RPC 2.0，streamable HTTP 的无状态形式）。GET 会返回 405。</div>
-        </div>
-        ${view.enabled ? "" : `<div class="result-line warn" style="margin-top:12px">
-          ${icon("alert", 14)}<span class="grow">MCP 已关闭，端点会直接拒绝请求。上面这个开关可以打开。</span></div>`}
-        ${view.readonly ? `<div class="result-line warn" style="margin-top:10px">
-          ${icon("lock", 14)}<span class="grow">面板处于只读模式，令牌里的写入工具会被拒绝。</span></div>` : ""}
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="grow"><h2>客户端配置</h2>
-          <p>把这段贴进支持 MCP 的客户端（Claude Desktop、Cursor、自己的脚本都一样），URL 指向本机</p></div>
-        <button class="btn sm" id="copySnippet">${icon("copy", 12)} 复制配置</button>
-      </div>
-      <div class="card-body" style="padding-top:0">
-        <pre class="code-block">${esc(snippet)}</pre>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="grow"><h2>令牌</h2>
-          <p>每个令牌一把，按用途分配权限；不用了随时撤销，删掉立刻失效</p></div>
-        <button class="btn sm primary" id="newToken">${icon("plus", 12)} 新建令牌</button>
-      </div>
-      ${tokens.length ? `<div class="table-wrap"><table class="table">
-        <thead><tr>
-          <th style="width:30%">名称</th><th style="width:30%">权限</th>
-          <th style="width:14%">最近使用</th><th style="width:10%">调用</th><th style="width:16%"></th>
-        </tr></thead>
-        <tbody>${tokens.map(tokenRow).join("")}</tbody>
-      </table></div>` : `<div class="card-body" style="padding-top:0">
-        <div class="empty" style="padding:26px 0">${icon("key", 20)}
-          <div>还没有令牌。没有令牌时 <span class="mono">/mcp</span> 一律返回 401。</div></div>
-      </div>`}
-      <div class="card-body" style="padding-top:10px">
-        <div class="hint">存放位置：<span class="mono">${esc(view.path || "仅内存（演示模式）")}</span>
-          · 文件里只有 SHA-256 摘要，令牌本身创建后无法再读出来</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div class="grow"><h2>权限</h2>
-        <p>令牌勾了什么，就只出现哪些工具；没勾的工具连列表里都看不到</p></div></div>
+      <div class="card-head"><div class="grow"><h2>面板工具</h2>
+        <p>令牌不绑定 Profile 时，能调用的就是这些；勾了什么权限，就只出现哪些工具</p></div></div>
       <div class="card-body" style="padding-top:0">
         ${scopes.map((scope) => `<div class="rowline">
           <div class="grow"><div class="lb">${esc(scope.label)} <span class="mono small muted-2">${esc(scope.id)}</span></div>
@@ -140,22 +91,465 @@ function paint(root) {
     </div>
   </div>`;
 
+  root.querySelector("#mcpToggle").addEventListener("click", () => toggle(root));
   root.querySelector("#copyEndpoint").addEventListener("click", () => copy(view.endpoint, "端点已复制"));
   root.querySelector("#copySnippet").addEventListener("click", () => copy(snippet, "配置已复制"));
   root.querySelector("#newToken").addEventListener("click", () => newToken(root));
-  root.querySelector("#mcpToggle").addEventListener("click", () => toggle(root));
   root.querySelectorAll("[data-revoke]").forEach((btn) => {
     btn.addEventListener("click", () => revoke(root, btn.dataset.revoke, btn.dataset.name));
   });
+
+  root.querySelector("#newBinding").addEventListener("click", () => bindingForm(root));
+  root.querySelector("#newProfile").addEventListener("click", () => profileForm(root));
+  root.querySelectorAll("[data-test]").forEach((btn) => {
+    btn.addEventListener("click", () => testBinding(root, btn));
+  });
+  root.querySelectorAll("[data-edit-binding]").forEach((btn) => {
+    btn.addEventListener("click", () => bindingForm(root, findBinding(btn.dataset.editBinding)));
+  });
+  root.querySelectorAll("[data-del-binding]").forEach((btn) => {
+    btn.addEventListener("click", () => removeBinding(root, btn.dataset.delBinding));
+  });
+  root.querySelectorAll("[data-edit-profile]").forEach((btn) => {
+    btn.addEventListener("click", () => profileForm(root, findProfile(btn.dataset.editProfile)));
+  });
+  root.querySelectorAll("[data-del-profile]").forEach((btn) => {
+    btn.addEventListener("click", () => removeProfile(root, btn.dataset.delProfile));
+  });
+  root.querySelectorAll("[data-copy-profile]").forEach((btn) => {
+    btn.addEventListener("click", () => copy(btn.dataset.copyProfile, "端点已复制"));
+  });
+}
+
+/* ------------------------------------------------------------------- hub */
+function hubCard(hubView) {
+  const bindings = hubView.bindings || [];
+  const profiles = hubView.profiles || [];
+  const empty = !bindings.length;
+
+  return `<div class="card">
+    <div class="card-head">
+      <div class="grow"><h2>${icon("bolt", 14)} 中枢</h2>
+        <p>把外部 MCP 服务接到这里：凭据只留在这台机器，任何设备拿一个面板令牌就能用</p></div>
+      <span class="inline-form">
+        <button class="btn sm" id="newBinding">${icon("plus", 12)} 添加账号</button>
+        <button class="btn sm primary" id="newProfile" ${empty ? "disabled" : ""}>${icon("plus", 12)} 新建 Profile</button>
+      </span>
+    </div>
+    <div class="card-body" style="padding-top:0">
+      ${empty ? `<div class="empty" style="padding:22px 0">${icon("link", 20)}
+        <div>还没有账号。${browserNote(hubView)}
+          <div class="small muted-2" style="margin-top:6px">
+            添加账号 → 建一个 Profile 把它们编成一组 → 建令牌绑到这个 Profile，
+            然后在任何客户端里填 <span class="mono">/mcp/p/&lt;id&gt;</span>。</div>
+        </div></div>`
+      : `<div class="hub-sec">账号</div>
+        ${bindings.map(bindingRow).join("")}`}
+
+      ${profiles.length ? `<div class="hub-sec">Profile</div>
+        ${profiles.map((profile) => profileRow(profile, bindings)).join("")}` : ""}
+
+      ${hubView.serveCommand ? `<div class="hub-sec">其他设备怎么连</div>
+        <div class="hint" style="margin-bottom:8px">这个面板只监听本机。在本机执行一次下面的命令，
+          它会得到一个真证书的 HTTPS 地址（不开端口，tailnet ACL 直接生效）：</div>
+        <pre class="code-block">${esc(hubView.serveCommand)}</pre>
+        <div class="hint" style="margin-top:8px">之后在别的设备上，把客户端指向
+          <span class="mono">https://${esc(hubView.tailnet)}/mcp/p/&lt;Profile&gt;</span>，
+          Bearer 令牌用这台机器签发的那个。</div>` : ""}
+
+      ${hubView.path ? `<div class="hint" style="margin-top:12px">
+        存放位置：<span class="mono">${esc(hubView.path)}</span>
+        · 凭据与面板配置文件同级，仅本机可读；不会通过任何接口返回明文</div>` : ""}
+    </div>
+  </div>`;
+}
+
+function browserNote(hubView) {
+  const kind = (hubView.kinds || [])[0];
+  return kind ? `支持 ${(hubView.kinds || []).map((item) => esc(item.label)).join(" / ")}。` : "";
+}
+
+function bindingRow(binding) {
+  const secret = binding.credentialSet
+    ? `<span class="mono">…${esc(binding.credentialTail)}</span>`
+    : `<span class="warn-text">没有凭据</span>`;
+  return `<div class="rowline">
+    <div class="grow">
+      <div class="lb">${esc(binding.label)}
+        <span class="pill outline mono" style="font-size:10px">${esc(binding.id)}</span>
+        <span class="pill outline" style="font-size:10px">${esc(binding.kind)}</span>
+        ${binding.readonly ? `<span class="pill warn" style="font-size:10px">只读</span>` : ""}</div>
+      <div class="dsc mono small muted-2">${esc(binding.url)}</div>
+      <div class="dsc small muted-2">凭据 ${secret}
+        ${binding.toolsets && binding.toolsets.length ? ` · 工具集 ${esc(binding.toolsets.join(", "))}` : ""}</div>
+    </div>
+    <div class="acts">
+      <button class="btn ghost sm" data-test="${esc(binding.id)}" title="调一次上游的 tools/list">
+        ${icon("play", 12)} 测试</button>
+      <button class="btn ghost sm" data-edit-binding="${esc(binding.id)}">编辑</button>
+      <button class="btn ghost sm" data-del-binding="${esc(binding.id)}"
+        title="删除这个账号">${icon("trash", 13)}</button>
+    </div>
+  </div>`;
+}
+
+function profileRow(profile, bindings) {
+  const labels = profile.bindings.map((id) => {
+    const found = bindings.find((item) => item.id === id);
+    return `<span class="pill outline mono" style="font-size:10px">${esc(found ? found.label : id)}</span>`;
+  }).join(" ");
+  const address = profile.tailnetEndpoint || profile.endpoint;
+  return `<div class="rowline">
+    <div class="grow">
+      <div class="lb">${esc(profile.label)}
+        <span class="mono small muted-2">/mcp/p/${esc(profile.id)}</span>
+        ${profile.readonly ? `<span class="pill warn" style="font-size:10px">只读</span>` : ""}</div>
+      <div class="dsc"><span class="inline-form" style="gap:4px;flex-wrap:wrap">${labels}</span></div>
+      <div class="dsc mono small muted-2">${esc(address)}</div>
+    </div>
+    <div class="acts">
+      <button class="btn ghost sm" data-copy-profile="${esc(address)}"
+        title="复制这个 Profile 的端点">${icon("copy", 12)} 端点</button>
+      <button class="btn ghost sm" data-edit-profile="${esc(profile.id)}">编辑</button>
+      <button class="btn ghost sm" data-del-profile="${esc(profile.id)}"
+        title="删除这个 Profile">${icon("trash", 13)}</button>
+    </div>
+  </div>`;
+}
+
+const findBinding = (id) => (S.hub.bindings || []).find((item) => item.id === id);
+const findProfile = (id) => (S.hub.profiles || []).find((item) => item.id === id);
+
+async function bindingForm(root, existing) {
+  const kinds = S.hub.kinds || [];
+  const editing = Boolean(existing);
+  const kind = existing ? existing.kind : (kinds[0] ? kinds[0].id : "generic");
+
+  const payload = await formModal({
+    title: editing ? "编辑账号" : "添加账号",
+    submitText: editing ? "保存" : "添加",
+    body: `<div class="field">
+        <label>类型</label>
+        <select class="select" id="bKind" ${editing ? "disabled" : ""}>
+          ${kinds.map((item) => `<option value="${item.id}"
+            ${item.id === kind ? "selected" : ""}>${esc(item.label)}</option>`).join("")}
+        </select>
+        <div class="hint" id="bKindHint">${esc(kindNote(kind, kinds))}</div>
+      </div>
+      <div class="field">
+        <label>名称</label>
+        <input class="input" id="bLabel" maxlength="48" autocomplete="off"
+          value="${esc(existing ? existing.label : "")}" placeholder="例如 GitHub 工作号">
+        <div class="hint">只用来分辨账号，可以随时改。</div>
+      </div>
+      <div class="field">
+        <label>标识</label>
+        <input class="input mono" id="bId" maxlength="40" autocomplete="off"
+          value="${esc(existing ? existing.id : "")}" placeholder="gh-work"
+          ${editing ? "readonly" : ""}>
+        <div class="hint">小写字母、数字、点、横线。一个 Profile 里有两个以上账号时，
+          它是工具名前缀，例如 <span class="mono">gh-work__list_repos</span>。</div>
+      </div>
+      <div class="field">
+        <label>上游地址</label>
+        <input class="input mono" id="bUrl" spellcheck="false"
+          value="${esc(existing ? existing.url : "")}">
+      </div>
+      <div class="field">
+        <label>凭据</label>
+        <input class="input mono" id="bSecret" type="password" autocomplete="new-password"
+          placeholder="${existing && existing.credentialSet ? "已保存，留空则不修改" : "粘贴令牌"}">
+        <div class="hint">只存在这台机器上，不会通过接口返回；请求上游时以
+          <span class="mono">Authorization: Bearer</span> 发出。</div>
+      </div>
+      <label class="scope-pick" style="margin-top:2px">
+        <input type="checkbox" id="bReadonly" ${existing && existing.readonly ? "checked" : ""}>
+        <span><b>只读</b>
+          <span class="dsc">拒绝会修改上游数据的工具，并把只读意图传给上游（GitHub 会用
+            <span class="mono">X-MCP-Readonly</span> 收窄凭据本身）</span></span>
+      </label>
+      <div id="bGitHubFields" ${kind === "github" ? "" : "hidden"}>
+        <div class="field">
+          <label>工具集（可选）</label>
+          <input class="input mono" id="bToolsets" autocomplete="off"
+            value="${esc((existing && existing.toolsets || []).join(", "))}"
+            placeholder="repos, issues">
+          <div class="hint">只加载这些工具集，其余不加载；留空表示全部。</div>
+        </div>
+        <div class="field">
+          <label>排除工具（可选）</label>
+          <input class="input mono" id="bExclude" autocomplete="off"
+            value="${esc((existing && existing.excludeTools || []).join(", "))}"
+            placeholder="delete_repo">
+          <div class="hint">按名字摘掉单个工具，优先级高于工具集。</div>
+        </div>
+      </div>`,
+    onMount: (host) => {
+      const kindSelect = host.querySelector("#bKind");
+      const url = host.querySelector("#bUrl");
+      const label = host.querySelector("#bLabel");
+      const ident = host.querySelector("#bId");
+      const sync = () => {
+        const found = kinds.find((item) => item.id === kindSelect.value);
+        if (found && !url.value.trim()) url.value = found.url;
+        host.querySelector("#bKindHint").textContent = kindNote(kindSelect.value, kinds);
+        host.querySelector("#bGitHubFields").hidden = kindSelect.value !== "github";
+      };
+      kindSelect.addEventListener("change", sync);
+      if (!editing) {
+        label.addEventListener("input", () => {
+          ident.value = label.value.toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+        });
+      }
+      sync();
+      if (!editing && !url.value.trim()) {
+        const found = kinds.find((item) => item.id === kind);
+        if (found) url.value = found.url;
+      }
+    },
+    collect: (host) => {
+      const data = {
+        kind: host.querySelector("#bKind").value,
+        label: host.querySelector("#bLabel").value.trim(),
+        id: host.querySelector("#bId").value.trim(),
+        url: host.querySelector("#bUrl").value.trim(),
+        readonly: host.querySelector("#bReadonly").checked,
+      };
+      const secret = host.querySelector("#bSecret").value.trim();
+      // Omitting the key entirely is how "keep the stored one" is expressed.
+      if (secret || !editing) data.credential = secret;
+      if (data.kind === "github") {
+        data.toolsets = host.querySelector("#bToolsets").value;
+        data.excludeTools = host.querySelector("#bExclude").value;
+      }
+      return data;
+    },
+  });
+  if (!payload) return;
+  if (!payload.id) {
+    toast("请填一个标识", "bad");
+    return;
+  }
+  try {
+    await post("/api/hub/binding", payload);
+    toast(editing ? "已保存" : "账号已添加", "ok");
+    await load(root);
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+}
+
+function kindNote(kind, kinds) {
+  const found = (kinds || []).find((item) => item.id === kind);
+  if (!found) return "";
+  return [found.credentialHint, found.note].filter(Boolean).join(" · ");
+}
+
+async function profileForm(root, existing) {
+  const bindings = S.hub.bindings || [];
+  if (!bindings.length) {
+    toast("先添加一个账号", "bad");
+    return;
+  }
+  const editing = Boolean(existing);
+  const chosen = new Set(existing ? existing.bindings : [bindings[0].id]);
+
+  const payload = await formModal({
+    title: editing ? "编辑 Profile" : "新建 Profile",
+    submitText: editing ? "保存" : "创建",
+    body: `<div class="field">
+        <label>名称</label>
+        <input class="input" id="pLabel" maxlength="48" autocomplete="off"
+          value="${esc(existing ? existing.label : "")}" placeholder="例如 开发、工作">
+        <div class="hint">一个 Profile 是一组账号，客户端连它就同时拥有这些账号的工具。</div>
+      </div>
+      <div class="field">
+        <label>标识</label>
+        <input class="input mono" id="pId" maxlength="40" autocomplete="off"
+          value="${esc(existing ? existing.id : "")}" placeholder="dev" ${editing ? "readonly" : ""}>
+        <div class="hint">端点会是 <span class="mono">/mcp/p/&lt;标识&gt;</span>。</div>
+      </div>
+      <div class="field">
+        <label>包含哪些账号</label>
+        <div class="scope-picks">
+          ${bindings.map((binding) => `<label class="scope-pick">
+            <input type="checkbox" data-bind="${esc(binding.id)}"
+              ${chosen.has(binding.id) ? "checked" : ""}>
+            <span><b>${esc(binding.label)}</b>
+              <span class="mono small muted-2">${esc(binding.id)}</span>
+              <span class="dsc">${esc(binding.url)}</span></span>
+          </label>`).join("")}
+        </div>
+        <div class="hint">两个以上账号时，工具名会带账号前缀，避免同名工具打架。</div>
+      </div>
+      <label class="scope-pick" style="margin-top:2px">
+        <input type="checkbox" id="pReadonly" ${existing && existing.readonly ? "checked" : ""}>
+        <span><b>只读</b>
+          <span class="dsc">整个 Profile 都拒绝会修改数据的工具，不管账号本身怎么设</span></span>
+      </label>`,
+    onMount: (host) => {
+      const label = host.querySelector("#pLabel");
+      const ident = host.querySelector("#pId");
+      if (!editing) {
+        label.addEventListener("input", () => {
+          ident.value = label.value.toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+        });
+      }
+    },
+    collect: (host) => ({
+      label: host.querySelector("#pLabel").value.trim(),
+      id: host.querySelector("#pId").value.trim(),
+      bindings: [...host.querySelectorAll("input[data-bind]:checked")]
+        .map((input) => input.dataset.bind),
+      readonly: host.querySelector("#pReadonly").checked,
+    }),
+  });
+  if (!payload) return;
+  if (!payload.id) {
+    toast("请填一个标识", "bad");
+    return;
+  }
+  if (!payload.bindings.length) {
+    toast("至少选一个账号", "bad");
+    return;
+  }
+  try {
+    await post("/api/hub/profile", payload);
+    toast(editing ? "已保存" : "Profile 已创建", "ok");
+    await load(root);
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+}
+
+async function testBinding(root, button) {
+  const id = button.dataset.test;
+  const original = button.innerHTML;
+  button.disabled = true;
+  button.innerHTML = `${icon("refresh", 12)} 测试中…`;
+  try {
+    const result = await post("/api/hub/test?id=" + encodeURIComponent(id), {});
+    toast(`连上了，${result.count} 个工具 · ${result.ms} ms`, "ok");
+  } catch (err) {
+    // The upstream's own words matter here: "401" and "404" send you to
+    // different places, and the panel cannot guess which one it is.
+    toast(err.hint || err.message, "bad");
+  } finally {
+    button.disabled = false;
+    button.innerHTML = original;
+  }
+}
+
+async function removeBinding(root, id) {
+  const binding = findBinding(id);
+  const users = (S.hub.profiles || []).filter((profile) => profile.bindings.includes(id));
+  const ok = await confirmDialog({
+    title: "删除账号",
+    body: `删除 <b>${esc(binding ? binding.label : id)}</b> 后，它的凭据会从这台机器上移除。`
+      + (users.length ? `<br>用到它的 Profile 会一起受影响：${users.map((p) => esc(p.label)).join("、")}。` : ""),
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await del("/api/hub/binding?id=" + encodeURIComponent(id));
+    toast("账号已删除", "ok");
+    await load(root);
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+}
+
+async function removeProfile(root, id) {
+  const profile = findProfile(id);
+  const ok = await confirmDialog({
+    title: "删除 Profile",
+    body: `删除 <b>${esc(profile ? profile.label : id)}</b> 后，<span class="mono">/mcp/p/${esc(id)}</span>
+      立刻失效；绑定到它的令牌也会失去作用。账号本身不受影响。`,
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await del("/api/hub/profile?id=" + encodeURIComponent(id));
+    toast("Profile 已删除", "ok");
+    await load(root);
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+}
+
+/* ----------------------------------------------------------- panel tools */
+function panelCard(view, snippet) {
+  return `<div class="card">
+    <div class="card-head">
+      <div class="grow">
+        <h2>${icon("code", 14)} 面板服务</h2>
+        <p>其他工具在这里调用面板自己的工具；Tailscale 的 API Key 始终只留在这台机器上</p>
+      </div>
+      ${switchHtml("mcpToggle", view.enabled, false, view.enabled ? "关闭 MCP" : "打开 MCP")}
+    </div>
+    <div class="card-body" style="padding-top:0">
+      <div class="field">
+        <label>端点</label>
+        <div class="inline-form">
+          <input class="input mono grow" id="mcpEndpoint" value="${esc(view.endpoint)}" readonly spellcheck="false">
+          <button class="btn sm" id="copyEndpoint">${icon("copy", 12)} 复制</button>
+        </div>
+        <div class="hint">只支持 POST（JSON-RPC 2.0，streamable HTTP 的无状态形式）。GET 会返回 405。</div>
+      </div>
+      ${view.enabled ? "" : `<div class="result-line warn" style="margin-top:12px">
+        ${icon("alert", 14)}<span class="grow">MCP 已关闭，两个端点都会直接拒绝请求。上面这个开关可以打开。</span></div>`}
+      ${view.readonly ? `<div class="result-line warn" style="margin-top:10px">
+        ${icon("lock", 14)}<span class="grow">面板处于只读模式，写入类工具会被拒绝。</span></div>` : ""}
+      <div class="hub-sec">客户端配置</div>
+      <pre class="code-block">${esc(snippet)}</pre>
+      <div class="inline-form" style="margin-top:10px">
+        <button class="btn sm" id="copySnippet">${icon("copy", 12)} 复制配置</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function tokenCard(view, tokens) {
+  return `<div class="card">
+    <div class="card-head">
+      <div class="grow"><h2>令牌</h2>
+        <p>一台设备一个。绑到中枢 Profile 的令牌只能走那个 Profile，其余令牌只调用面板工具</p></div>
+      <button class="btn sm primary" id="newToken">${icon("plus", 12)} 新建令牌</button>
+    </div>
+    ${tokens.length ? `<div class="table-wrap"><table class="table">
+      <thead><tr>
+        <th style="width:30%">名称</th><th style="width:30%">用途</th>
+        <th style="width:14%">最近使用</th><th style="width:10%">调用</th><th style="width:16%"></th>
+      </tr></thead>
+      <tbody>${tokens.map(tokenRow).join("")}</tbody>
+    </table></div>` : `<div class="card-body" style="padding-top:0">
+      <div class="empty" style="padding:26px 0">${icon("key", 20)}
+        <div>还没有令牌。没有令牌时 <span class="mono">/mcp</span> 一律返回 401。</div></div>
+    </div>`}
+    <div class="card-body" style="padding-top:10px">
+      <div class="hint">存放位置：<span class="mono">${esc(view.path || "仅内存（演示模式）")}</span>
+        · 文件里只有 SHA-256 摘要，令牌本身创建后无法再读出来</div>
+    </div>
+  </div>`;
 }
 
 function tokenRow(token) {
-  const scopes = (token.scopes || []).map((scope) =>
-    `<span class="pill outline mono" style="font-size:10px">${esc(scope)}</span>`).join(" ");
+  let reach;
+  if (token.profile) {
+    const profile = findProfile(token.profile);
+    reach = `<span class="pill">中枢 · ${esc(profile ? profile.label : token.profile)}</span>`;
+  } else {
+    reach = (token.scopes || []).map((scope) =>
+      `<span class="pill outline mono" style="font-size:10px">${esc(scope)}</span>`).join(" ");
+  }
   return `<tr>
     <td><div class="small"><b>${esc(token.name)}</b></div>
       <div class="mono small muted-2">${esc(token.prefix)}…</div></td>
-    <td><div class="inline-form" style="flex-wrap:wrap;gap:4px">${scopes}</div></td>
+    <td><div class="inline-form" style="flex-wrap:wrap;gap:4px">${reach}</div></td>
     <td class="small muted">${token.lastUsed ? esc(relTime(token.lastUsed)) : "从未"}</td>
     <td class="small mono">${Number(token.calls) || 0}</td>
     <td><div class="acts">
@@ -195,15 +589,25 @@ async function revoke(root, id, name) {
 
 async function newToken(root) {
   const scopes = S.mcp.scopes || [];
+  const profiles = S.hub.profiles || [];
+
   const payload = await formModal({
     title: "新建 MCP 令牌",
     submitText: "创建",
     body: `<div class="field">
         <label>名称</label>
-        <input class="input" id="tkName" placeholder="例如 Claude Desktop、CI 脚本" maxlength="40" autocomplete="off">
-        <div class="hint">只用来分辨是谁在用，改不了权限。</div>
+        <input class="input" id="tkName" placeholder="例如 笔记本、Claude Desktop" maxlength="40" autocomplete="off">
+        <div class="hint">用来分辨是哪台设备在用；丢了只撤销这一条。</div>
       </div>
       <div class="field">
+        <label>用途</label>
+        <select class="select" id="tkTarget">
+          <option value="">面板工具（Tailscale）</option>
+          ${profiles.map((profile) => `<option value="${esc(profile.id)}">中枢 · ${esc(profile.label)}</option>`).join("")}
+        </select>
+        <div class="hint" id="tkTargetHint">只能调用本页列出的面板工具，权限按下面勾选。</div>
+      </div>
+      <div class="field" id="tkScopes">
         <label>权限</label>
         <div class="scope-picks">
           ${scopes.map((scope) => `<label class="scope-pick">
@@ -213,15 +617,39 @@ async function newToken(root) {
           </label>`).join("")}
         </div>
       </div>`,
-    collect: (host) => ({
-      name: host.querySelector("#tkName").value.trim(),
-      scopes: [...host.querySelectorAll("input[data-scope]:checked")].map((input) => input.dataset.scope),
-    }),
+    onMount: (host) => {
+      const target = host.querySelector("#tkTarget");
+      const hint = host.querySelector("#tkTargetHint");
+      target.addEventListener("change", () => {
+        const chosen = profiles.find((item) => item.id === target.value);
+        host.querySelector("#tkScopes").hidden = Boolean(chosen);
+        hint.textContent = chosen
+          ? `端点 ${chosen.endpoint}；权限由 Profile 决定，不受下面勾选影响。`
+          : "只能调用本页列出的面板工具，权限按下面勾选。";
+      });
+    },
+    collect: (host) => {
+      const profile = host.querySelector("#tkTarget").value;
+      return {
+        name: host.querySelector("#tkName").value.trim(),
+        profile,
+        scopes: profile ? [] : [...host.querySelectorAll("input[data-scope]:checked")]
+          .map((input) => input.dataset.scope),
+      };
+    },
   });
   if (!payload) return;
+  if (!payload.name) {
+    toast("请给令牌起个名字", "bad");
+    return;
+  }
+  if (!payload.profile && !payload.scopes.length) {
+    toast("至少选一个权限", "bad");
+    return;
+  }
   try {
     const created = await post("/api/mcp/token", payload);
-    await showSecret(created.token);
+    await showSecret(created.token, payload.profile);
     await load(root);
   } catch (err) {
     toast(err.message, "bad");
@@ -230,14 +658,19 @@ async function newToken(root) {
 
 /* The secret exists in this one response and nowhere else; the modal stays open
    until the person has copied it, and the copy button works from inside it. */
-function showSecret(secret) {
+function showSecret(secret, profile) {
+  const profileRow = profile ? findProfile(profile) : null;
+  const endpoint = profileRow ? profileRow.endpoint : (S.mcp ? S.mcp.endpoint : "");
   return modal({
     title: "令牌已创建",
     body: `<div class="hint" style="margin-bottom:8px">
         这是它唯一一次出现在屏幕上。关掉之后只能重新创建。</div>
       <pre class="code-block" id="secretBox">${esc(secret)}</pre>
+      ${endpoint ? `<div class="hint" style="margin-top:10px">
+        端点：<span class="mono">${esc(endpoint)}</span></div>` : ""}
       <div class="inline-form" style="margin-top:10px">
         <button class="btn sm primary" id="copySecret">${icon("copy", 12)} 复制令牌</button>
+        <button class="btn sm" id="copyPair">${icon("copy", 12)} 复制端点 + 令牌</button>
       </div>`,
     actions: [{ label: "完成", value: "ok", kind: "ghost" }],
     onMount: (host) => {
@@ -245,6 +678,9 @@ function showSecret(secret) {
       button.addEventListener("click", () => {
         copy(secret, "令牌已复制");
         button.innerHTML = `${icon("check", 12)} 已复制`;
+      });
+      host.querySelector("#copyPair").addEventListener("click", () => {
+        copy(`${endpoint}\nAuthorization: Bearer ${secret}`, "端点与令牌已复制");
       });
     },
   });

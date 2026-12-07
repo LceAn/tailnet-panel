@@ -4,6 +4,57 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] — 2026-12-07
+
+The panel stops being only a panel. It can now front other MCP servers, so one
+credential stored on this machine serves every agent and every device — without
+each of them getting its own vendor token, and without the second GitHub account
+needing a second install.
+
+### Added
+
+* **The hub** (MCP 页 → 中枢) — three objects, deliberately:
+  * a **binding** is one upstream plus one credential (two GitHub accounts = two
+    bindings, same URL, different tokens);
+  * a **profile** is a named set of bindings plus a read-only switch;
+  * a **token** (already existed) now carries a `profile`, so one profile can
+    have one token per device and losing a laptop costs a revocation.
+* **`POST /mcp/p/<profile>`** — a separate MCP endpoint per profile.
+  `tools/list` is the union of that profile's bindings; with more than one
+  account the tool names are prefixed (`gh-work__list_repos`) so they cannot
+  collide, and a bare name plus `"account": "gh-work"` also works for agents
+  that only pass arguments.
+* **Narrowed twice, on purpose** — the profile decides which tools are advertised
+  at all, and the credential is narrowed upstream with the headers the vendor
+  understands: `X-MCP-Readonly`, `X-MCP-Toolsets`, `X-MCP-Exclude-Tools` for
+  GitHub. Filtering only locally would leave a token that can still do
+  everything if it leaks.
+* **One broken account does not blind the others** — an unreachable binding is
+  reported and skipped; only a profile with no working binding fails.
+* **测试 button** per account: one fresh `tools/list`, with the upstream's own
+  words when it fails (`HTTP 401（凭据无效或没有权限） unauthorized: token
+  authentication failed` rather than "network error").
+* **Where other devices connect** — the page shows the `tailscale serve --bg
+  --https=443` command and the resulting `https://<host>.<tailnet>.ts.net/mcp/p/…`
+  address. The panel does not run it: that changes system state and may need
+  elevation, so it stays a copyable command.
+
+### Changed
+
+* Tokens are now either *panel* tokens (scopes, as before) or *hub* tokens
+  (`profile`). A hub token cannot call the panel's own tools and a panel token
+  cannot open a profile; the error says which door the token belongs to.
+* Tool lists from upstreams are cached for five minutes, so a client's
+  reconnect does not pay for a network round trip.
+
+### Notes
+
+* `hub.json` holds upstream credentials, so it is written with the same atomic
+  `0600` path as `config.json`. Plaintext on disk is still plaintext; keyring and
+  1Password references are 1.9.0, not here.
+* `paneld` (running the hub without the window, as a service) moved to 1.8.0 —
+  a 7×24 shell around an empty hub would have been the wrong order.
+
 ## [1.6.0] — 2026-12-07
 
 The sidebar stopped being a pile, and the panel stopped being a website that

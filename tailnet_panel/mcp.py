@@ -31,7 +31,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
 from .config import config_path, save_config
@@ -110,6 +110,11 @@ class TokenStore:
                 "prefix": str(item.get("prefix") or ""),
                 "hash": str(item["hash"]),
                 "scopes": [s for s in (item.get("scopes") or []) if s in SCOPE_IDS],
+                # "" means the token reaches the panel's own tools; anything
+                # else names a hub profile (see ``hub.py``). The two live in
+                # one token file on purpose: one list to audit, one place to
+                # revoke, one thing to understand.
+                "profile": str(item.get("profile") or "")[:40],
                 "created": str(item.get("created") or ""),
                 "lastUsed": str(item.get("lastUsed") or ""),
                 "calls": int(item.get("calls") or 0),
@@ -134,7 +139,8 @@ class TokenStore:
     @staticmethod
     def _public(item: Dict[str, Any]) -> Dict[str, Any]:
         return {key: item[key] for key in
-                ("id", "name", "prefix", "scopes", "created", "lastUsed", "calls")}
+                ("id", "name", "prefix", "scopes", "profile",
+                 "created", "lastUsed", "calls")}
 
     def count(self) -> int:
         with self._lock:
@@ -163,21 +169,30 @@ class TokenStore:
                     return
 
     # ------------------------------------------------------------------ write
-    def create(self, name: str, scopes: List[str]) -> Tuple[Dict[str, Any], str]:
+    def create(self, name: str, scopes: List[str],
+               profile: str = "") -> Tuple[Dict[str, Any], str]:
+        """Mint a token. ``profile`` makes it a hub token instead of a panel one.
+
+        A hub token needs no panel scopes — its reach is decided by the profile
+        it is bound to, one layer down. Requiring scopes there would be a second
+        permission system that means nothing.
+        """
         name = (name or "").strip()[:MAX_NAME]
         if not name:
             raise PanelError("令牌名称不能为空", code="bad_request", status=400)
+        profile = (profile or "").strip()[:40]
         wanted = [s for s in scopes if s in SCOPE_IDS]
         wanted = list(dict.fromkeys(wanted))
-        if not wanted:
-            raise PanelError("至少选择一个权限", code="bad_request", status=400)
+        if not wanted and not profile:
+            raise PanelError("至少选择一个权限，或指定一个 Profile", code="bad_request", status=400)
         secret = TOKEN_PREFIX + secrets.token_urlsafe(24)
         entry = {
             "id": "mt_" + secrets.token_hex(6),
             "name": name,
             "prefix": secret[:14],
             "hash": _hash(secret),
-            "scopes": wanted,
+            "scopes": [] if profile else wanted,
+            "profile": profile,
             "created": _stamp(),
             "lastUsed": "",
             "calls": 0,
