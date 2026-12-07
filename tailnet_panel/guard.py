@@ -943,11 +943,11 @@ def guarded(runtime: Any, *, name: str, exposed: str, args: Dict[str, Any],
         seconds = store.wait_seconds
         if seconds:
             store.wait(approval["id"], seconds)
-        current = store.get(approval["id"], include_result=True) or {}
-        status = current.get("status")
+        current = store.get(approval["id"], include_result=True)
         if not current:
             return error_result("这次调用的审批请求已失效（进程重启或队列已满），"
                                 "没有执行。请重新发起。")
+        status = current.get("status")
         if status == "done" and current.get("result") is not None:
             return current["result"]
         if status == "error":

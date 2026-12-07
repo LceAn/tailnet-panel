@@ -675,6 +675,21 @@ class PanelMcpTests(unittest.TestCase):
                      ["result"]["content"][0]["text"])["devices"]]
         self.assertNotIn(device_id, names)
 
+    def test_a_narrow_token_can_still_check_its_own_approval(self):
+        # 只有 devices:delete 的令牌查不到待审批列表（那需要 read），
+        # 但必须能查自己那一条 —— 否则审计就变成了「拦了还不告诉你怎么解」。
+        entry, _ = self.runtime.mcp.create("deleter", ["devices:delete"])
+        reply = mcp.handle(self.runtime, entry, {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "approval_status", "arguments": {"id": "ap_nope"}}}, "")
+        self.assertIn("没有编号为 ap_nope 的审批记录", reply["result"]["content"][0]["text"])
+
+        blocked = mcp.handle(self.runtime, entry, {
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "approval_status", "arguments": {}}}, "")
+        self.assertTrue(blocked["result"]["isError"])
+        self.assertIn("read", blocked["result"]["content"][0]["text"])
+
     def test_renaming_a_device_is_a_notice_not_a_block(self):
         entry, _ = self.runtime.mcp.create("operator", ["read", "devices:write"])
         listing = mcp.handle(self.runtime, entry, {
