@@ -57,6 +57,12 @@ DEFAULTS: Dict[str, Any] = {
     # answers 401, so "on" costs nothing; the switch exists for people who want
     # the route to not exist at all.
     "mcp": True,
+    # Serve the panel to browsers. Off means: this is a desktop app, and only
+    # the desktop window may open it. The socket still exists (the window loads
+    # its UI over loopback), but every other client is refused — see
+    # ``server.web_gate``. Turning it off also forces loopback: a LAN listener
+    # nobody can reach is just an exposed port.
+    "web": True,
 }
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -116,7 +122,7 @@ def sanitize(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             port = DEFAULTS["port"]
         data["port"] = port if 0 <= port <= 65535 else DEFAULTS["port"]
 
-        for flag in ("allowLan", "readonly", "openBrowser", "checkUpdates", "mcp"):
+        for flag in ("allowLan", "readonly", "openBrowser", "checkUpdates", "mcp", "web"):
             data[flag] = _as_bool(raw.get(flag), DEFAULTS[flag])
 
         theme = raw.get("theme")
@@ -133,6 +139,13 @@ def sanitize(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         data["allowLan"] = True
     if data["allowLan"] and is_loopback(data["host"]):
         data["host"] = WILDCARD
+
+    # No browser access means no reason to listen on anything but loopback.
+    # Forcing it here (rather than in the UI) keeps a hand-edited panel.json
+    # from leaving the panel on a LAN address with a gate that has no key.
+    if not data["web"]:
+        data["host"] = LOOPBACK
+        data["allowLan"] = False
     return data
 
 

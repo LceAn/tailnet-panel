@@ -4,6 +4,44 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-07
+
+The sidebar stopped being a pile, and the panel stopped being a website that
+happens to have a window: browser access is now a switch, and the API token
+moved to where the rest of the panel's own configuration lives.
+
+### Added
+
+* **Web access switch** (`panel.json: web`, 面板设置 → Web 访问) — off means the
+  desktop window is the only client. The socket is pinned to `127.0.0.1`, the
+  window trades a one-time `?k=` for an `HttpOnly; SameSite=Strict` cookie and a
+  303 back to `/`, and every other browser gets an explanation page (403) instead
+  of the app. MCP is unaffected: it authenticates with a bearer token.
+  A CLI or `--shell browser` run cannot save it (409) — there would be no window
+  left to get back in through.
+* **Account card in 面板设置** — token state, rotate, clear, and the same
+  create-and-verify form the 账户 page used to hold. Rendered as a one-row list,
+  so a second account is more rows rather than a second UI.
+* `docs/architecture.md` — how a second provider (Cloudflare and friends) plugs
+  in: provider/account/client, capability-based pages, `config.json` v2, and MCP
+  tool namespacing with backward-compatible aliases.
+
+### Changed
+
+* **Sidebar grouping** (`app.js`) — 概览, then **tailnet** (设备 / 网络 / 访问策略 /
+  账户), **接入** (MCP / 日志), **本机** (本机设置 / 面板设置 / 关于). Ten items in one
+  column read as a pile; the groups are air, not rules.
+* **账户 page** keeps members, auth keys, tailnet settings and webhooks — the
+  things that belong to the tailnet — and shows the token's state with a link to
+  面板设置 instead of asking for it in a second place.
+* `panel.json` with `web: false` forces `host` to loopback and `allowLan` off, so
+  a hand-edited file cannot leave a LAN listener with a gate nobody can pass.
+
+### Fixed
+
+* `desktop.py` annotated `Optional[Dict[str, Any]]` without importing `Dict` or
+  `Any` (`from __future__ import annotations` hid it at runtime, ruff did not).
+
 ## [1.5.0] — 2026-12-07
 
 The panel stopped being only a place where *you* click things: it now lends its

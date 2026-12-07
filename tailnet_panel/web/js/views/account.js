@@ -1,10 +1,13 @@
-/* Account: token setup, people, auth keys, tailnet-wide settings, webhooks. */
+/* Account: the tailnet itself — members, auth keys, tailnet-wide settings,
+ * webhooks. The API token that makes any of it reachable is configured in
+ * 面板设置 now, because it is panel configuration, not tailnet content; this
+ * page shows its state and points there rather than asking for it twice. */
 
 import { S, hasToken } from "../state.js";
 import {
-  loadAccount, loadUsers, loadKeys, loadSettings, loadWebhooks, loadHealth,
+  loadAccount, loadUsers, loadKeys, loadSettings, loadWebhooks,
 } from "../data.js";
-import { get, post, patch, del } from "../api.js";
+import { post, patch, del } from "../api.js";
 import {
   esc, icon, toast, copy, relTime, confirmDialog, formModal, switchHtml, expiryPill,
 } from "../ui.js";
@@ -19,15 +22,13 @@ export const meta = {
   },
 };
 
-const SCOPES = ["devices:read", "devices:write", "routes:write", "dns", "policy_file"];
-
 export async function render(root) {
   root.innerHTML = `<div class="stack">
     <div class="card" id="tokenCard"></div>
     <div id="rest"></div>
   </div>`;
   await loadAccount(true);
-  paintToken(root);
+  paintTokenStrip(root);
   if (hasToken()) {
     const rest = root.querySelector("#rest");
     rest.innerHTML = `
@@ -48,109 +49,33 @@ export async function render(root) {
   }
 }
 
-function paintToken(root) {
+/* One line of state and a door to the settings page. The form itself lives
+   there — see 面板设置 → 账户. */
+function paintTokenStrip(root) {
   const card = root.querySelector("#tokenCard");
+  if (!card) return;
   const account = S.account || {};
-  if (account.configured) {
-    card.innerHTML = `
-      <div class="card-head">
-        <div class="grow">
-          <h2>${icon("key", 14)} API 令牌已配置</h2>
-          <p>只保存在本机 <code>${esc(account.configPath || "")}</code>，页面永不回显</p>
-        </div>
-        <span class="pill ok"><span class="dt"></span>可用</span>
-      </div>
-      <div class="card-body">
-        <div class="fact-grid">
-          <div class="fact"><div class="k">tailnet</div><div class="v" style="font-size:11px">${esc(account.tailnet || "—")}</div></div>
-          <div class="fact"><div class="k">令牌尾号</div><div class="v">…${esc(account.tail || "")}</div></div>
-          <div class="fact"><div class="k">模式</div><div class="v" style="font-size:11px">${account.demo ? "演示数据" : account.readonly ? "只读" : "可写"}</div></div>
-          <div class="fact"><div class="k">权限</div><div class="v" style="font-size:11px">读写设备 / DNS / 策略</div></div>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">
-          <button class="btn sm" id="rotateToken">${icon("refresh", 12)} 换一个令牌</button>
-          <button class="btn sm danger" id="clearToken">清除本机令牌</button>
-          <a class="btn sm ghost" href="https://login.tailscale.com/admin/settings/keys"
-             target="_blank" rel="noopener">${icon("ext", 12)} 令牌管理页</a>
-        </div>
-      </div>`;
-
-    card.querySelector("#clearToken").addEventListener("click", async () => {
-      const ok = await confirmDialog({
-        title: "清除令牌",
-        body: "清除后无法管理远端设备、DNS 与策略，只能看本机视角。随时可以重新粘贴。",
-        confirmText: "清除",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await del("/api/account");
-        S.account = null; S.devices = null; S.keys = null; S.users = null;
-        S.settings = null; S.dns = null; S.acl.loaded = false;
-        toast("已清除", "ok");
-        render(root);
-      } catch (err) {
-        toast("清除失败：" + err.message, "bad");
-      }
-    });
-    card.querySelector("#rotateToken").addEventListener("click", () => {
-      const host = card.querySelector(".card-body");
-      host.insertAdjacentHTML("beforeend", tokenFormHtml());
-      bindTokenForm(card, root);
-    });
-    return;
-  }
-
+  const configured = Boolean(account.configured);
   card.innerHTML = `
     <div class="card-head">
-      <div class="grow"><h2>${icon("key", 14)} 配置 API 令牌</h2>
-        <p>解锁远端设备管理、tailnet DNS 与访问策略</p></div>
-    </div>
-    <div class="card-body">${tokenFormHtml()}</div>`;
-  bindTokenForm(card, root);
-}
-
-function tokenFormHtml() {
-  return `
-    <div class="token-box">
-      <ol class="steps">
-        <li>打开 <a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener">
-          admin/settings/keys</a>，点 <b>Generate access token</b>。</li>
-        <li>权限勾选：${SCOPES.map((scope) => `<span class="chip">${esc(scope)}</span>`).join(" ")}</li>
-        <li>把 <code>tskey-api-…</code> 粘进来。保存时会立刻调一次设备列表做真实验证。</li>
-      </ol>
-      <div class="inline-form" style="margin-top:10px">
-        <input class="input mono" id="tokenInput" placeholder="tskey-api-xxxxxxxxxxxx" autocomplete="off" spellcheck="false">
-        <button class="btn primary" id="saveToken">保存并验证</button>
+      <div class="grow">
+        <h2>${icon("key", 14)} API 令牌</h2>
+        <p>${configured
+          ? `已连接 · tailnet ${esc(account.tailnet || "—")} · 尾号 …${esc(account.tail || "")}`
+          : "未配置：只能看本机，远端设备、DNS 与策略不可用"}</p>
       </div>
-      <div class="hint">令牌只写入本机用户目录，权限 0600，不经过任何第三方。</div>
+      <span class="inline-form">
+        <span class="pill ${configured ? "ok" : "outline"}">
+          ${configured ? "可用" : "未连接"}</span>
+        <a class="btn sm primary" href="#/settings">${icon("gear", 12)} 到面板设置</a>
+      </span>
+    </div>
+    <div class="card-body">
+      <div class="small muted-2">
+        令牌决定这个面板能做什么，所以它和监听地址、只读模式放在一起；
+        成员、访问密钥、tailnet 全局设置和 Webhook 仍在下面，改了立即生效。
+      </div>
     </div>`;
-}
-
-function bindTokenForm(card, root) {
-  const input = card.querySelector("#tokenInput");
-  const btn = card.querySelector("#saveToken");
-  if (!input || !btn) return;
-  const submit = async () => {
-    const token = input.value.trim();
-    if (!token.startsWith("tskey-")) { toast("令牌应以 tskey- 开头", "bad"); return; }
-    btn.disabled = true;
-    btn.textContent = "验证中…";
-    try {
-      const res = await post("/api/account", { apiKey: token });
-      S.account = null;
-      await loadAccount(true);
-      await loadHealth(true);
-      toast(`验证通过，共 ${res.count} 台设备`, "ok");
-      render(root);
-    } catch (err) {
-      toast("验证失败：" + (err.hint || err.message), "bad");
-      btn.disabled = false;
-      btn.textContent = "保存并验证";
-    }
-  };
-  btn.addEventListener("click", submit);
-  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") submit(); });
 }
 
 function paintUsers(root) {

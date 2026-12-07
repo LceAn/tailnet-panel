@@ -6,7 +6,8 @@
  */
 
 import { S, emit } from "../state.js";
-import { get, post } from "../api.js";
+import { get, post, del } from "../api.js";
+import { loadAccount, loadHealth } from "../data.js";
 import { esc, icon, toast, copy, switchHtml, confirmDialog, prettyPath } from "../ui.js";
 import { setTheme } from "../app.js";
 
@@ -16,13 +17,16 @@ export const meta = {
   subtitle: () => {
     const panel = S.panel;
     if (!panel) return "面板自身的运行配置";
-    const where = panel.allowLan ? "局域网可访问（需口令）" : "仅本机";
+    const where = panel.web === false
+      ? "仅桌面窗口"
+      : panel.allowLan ? "局域网可访问（需口令）" : "仅本机";
     return `${where} · ${panel.running.host}:${panel.running.port} · v${panel.version}`;
   },
 };
 
 /* restartRequired carries field names; the page should not say "port". */
-const FIELD_LABELS = { host: "监听地址", port: "端口", readonly: "只读模式", theme: "默认主题" };
+const FIELD_LABELS = { host: "监听地址", port: "端口", readonly: "只读模式",
+  theme: "默认主题", web: "Web 访问" };
 const labels = (fields) => fields.map((name) => FIELD_LABELS[name] || name).join("、");
 
 const HOSTS = [
@@ -58,6 +62,12 @@ async function load(root, announce = false) {
     if (state) state.textContent = "读取失败";
     return;
   }
+  // The account card lives here now, so the token's state has to come along.
+  try {
+    await loadAccount(true);
+  } catch (err) {
+    S.account = S.account || { configured: false };
+  }
   paint(root);
   if (announce) toast("已重新读取", "ok");
 }
@@ -65,12 +75,58 @@ async function load(root, announce = false) {
 function paint(root) {
   const panel = S.panel;
   const body = root.querySelector("#setBody");
-  const lan = panel.host === "0.0.0.0";
+  const webOn = panel.web !== false;
+  const lan = panel.host === "0.0.0.0" && webOn;
   const pending = panel.restartRequired || [];
   const running = panel.running || { host: "?", port: 0 };
 
   body.innerHTML = `
     <div class="grid-settings">
+      <div class="card">
+        <div class="card-head">
+          <div class="grow"><h2>${icon("users", 14)} 账户</h2>
+            <p>这份面板代表谁去改远端：设备、DNS、策略都靠它</p></div>
+          <span class="pill ${accountConfigured() ? "ok" : "outline"}">
+            ${accountConfigured() ? "已连接" : "仅本机"}</span>
+        </div>
+        <div class="card-body" id="accountBody">${accountBody()}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="grow"><h2>${icon("globe", 14)} Web 访问</h2>
+            <p>是否允许浏览器打开这个面板</p></div>
+          <span class="pill ${webOn ? "outline" : "acc"}">${webOn ? "浏览器可用" : "仅窗口"}</span>
+        </div>
+        <div class="card-body">
+          <div class="settings-grid">
+            <div class="rowline">
+              <div class="grow"><div class="lb">允许浏览器访问</div>
+                <div class="dsc">关掉后只监听本机，除这个桌面窗口外一律拒绝</div></div>
+              ${switchHtml("setWeb", webOn, !panel.desktop,
+                panel.desktop ? "" : "命令行/浏览器方式运行时不能关闭")}
+            </div>
+          </div>
+          ${panel.desktop ? "" : `<div class="notice warn" style="margin-top:10px">
+            ${icon("alert", 13)}
+            <div>当前不是桌面窗口在跑（命令行或浏览器打开）。关掉这一项就没有入口了，
+            所以这里不允许关闭；请用桌面版打开后再改。</div>
+          </div>`}
+          ${webOn ? `<div class="notice" style="margin-top:10px">
+            ${icon("info", 13)}
+            <div>${panel.allowLan
+              ? "局域网设备也能打开，进门前要输口令。"
+              : "只监听本机：同一个网段的设备连不上，本机浏览器可以直接打开。"}
+            只想在窗口里用，就把它关掉。</div>
+          </div>` : `<div class="notice" style="margin-top:10px">
+            ${icon("check", 13)}
+            <div>已关闭：端口只绑 <span class="mono">127.0.0.1</span>，浏览器访问会看到一个说明页。
+            想再开，用这个窗口打开本页即可。</div>
+          </div>`}
+          <div id="webBox"></div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <div class="grow"><h2>${icon("globe", 14)} 监听</h2>
@@ -85,12 +141,14 @@ function paint(root) {
         <div class="card-body">
           <div class="field">
             <label for="setHost">监听范围</label>
-            <select class="select" id="setHost">
+            <select class="select" id="setHost" ${webOn ? "" : "disabled"}>
               ${HOSTS.map(([value, label, desc]) =>
                 `<option value="${value}" ${value === panel.host ? "selected" : ""}>
                   ${label} — ${value}</option>`).join("")}
             </select>
-            <div class="hint" id="setHostHint">${esc(hostHint(panel.host))}</div>
+            <div class="hint" id="setHostHint">${esc(webOn
+              ? hostHint(panel.host)
+              : "Web 访问关闭时固定为仅本机；重新打开 Web 访问才能选局域网。")}</div>
           </div>
           <div class="field" style="margin-top:12px">
             <label for="setPort">端口</label>
@@ -230,6 +288,129 @@ function paint(root) {
 /* Paths are long and the home directory says who you are; both are noise in a
    settings list. prettyPath() keeps "~\AppData\Roaming\…" instead. */
 
+/* ------------------------------------------------------------------ account
+ *
+ * The token used to live on its own page, next to the tailnet members it can
+ * manage. It belongs here instead: this card is "how the panel is configured",
+ * and a future multi-account version shows the same shape with more rows —
+ * one list, each row a credential, one of them active.
+ */
+const TOKEN_SCOPES = ["devices:read", "devices:write", "routes:write", "dns", "policy_file"];
+
+const accountConfigured = () => Boolean(S.account && S.account.configured);
+
+function accountBody() {
+  const account = S.account || {};
+  if (accountConfigured()) {
+    return `
+      <div class="fact-grid">
+        <div class="fact"><div class="k">tailnet</div>
+          <div class="v" style="font-size:11px">${esc(account.tailnet || "—")}</div></div>
+        <div class="fact"><div class="k">令牌尾号</div><div class="v">…${esc(account.tail || "")}</div></div>
+        <div class="fact"><div class="k">模式</div>
+          <div class="v" style="font-size:11px">${account.demo ? "演示数据"
+            : account.readonly ? "只读" : "可写"}</div></div>
+      </div>
+      <div class="inline-form" style="margin-top:12px;flex-wrap:wrap">
+        <button class="btn sm" id="rotateToken">${icon("key", 12)} 换一个令牌</button>
+        <button class="btn sm danger" id="clearToken">清除本机令牌</button>
+        <a class="btn sm ghost" href="https://login.tailscale.com/admin/settings/keys"
+           target="_blank" rel="noopener">${icon("ext", 12)} 令牌管理页</a>
+      </div>
+      <div class="small muted-2" style="margin-top:10px">
+        只保存在本机 <code>${esc(account.configPath || "config.json")}</code>，页面不回显；
+        表单填的新令牌会先调一次设备列表验证。
+        目前一个面板只挂一个账户，多账户按同一张卡片的列表形式扩展。
+      </div>
+      <div id="tokenFormBox"></div>`;
+  }
+  return `${tokenFormHtml()}
+    <div class="small muted-2" style="margin-top:10px">
+      没有令牌时面板只能看本机：设备清单来自本机 daemon，远端管理、DNS 与策略会显示为不可用。
+    </div>`;
+}
+
+function tokenFormHtml() {
+  return `
+    <div class="token-box">
+      <ol class="steps">
+        <li>打开 <a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener">
+          admin/settings/keys</a>，点 <b>Generate access token</b>。</li>
+        <li>权限勾选：${TOKEN_SCOPES.map((scope) => `<span class="chip">${esc(scope)}</span>`).join(" ")}</li>
+        <li>把 <code>tskey-api-…</code> 粘进来。保存时会立刻调一次设备列表做真实验证。</li>
+      </ol>
+      <div class="inline-form" style="margin-top:10px">
+        <input class="input mono" id="tokenInput" placeholder="tskey-api-xxxxxxxxxxxx"
+          autocomplete="off" spellcheck="false">
+        <button class="btn primary" id="saveToken">保存并验证</button>
+      </div>
+      <div class="hint">令牌只写入本机用户目录，权限 0600，不经过任何第三方。</div>
+    </div>`;
+}
+
+function bindAccount(root) {
+  const input = root.querySelector("#tokenInput");
+  const save = root.querySelector("#saveToken");
+  if (input && save) {
+    const submit = async () => {
+      const token = input.value.trim();
+      if (!token.startsWith("tskey-")) { toast("令牌应以 tskey- 开头", "bad"); return; }
+      save.disabled = true;
+      save.textContent = "验证中…";
+      try {
+        const res = await post("/api/account", { apiKey: token });
+        S.account = null;
+        await loadAccount(true);
+        await loadHealth(true);
+        toast(`验证通过，共 ${res.count} 台设备`, "ok");
+        await load(root);
+      } catch (err) {
+        toast("验证失败：" + (err.hint || err.message), "bad");
+        save.disabled = false;
+        save.textContent = "保存并验证";
+      }
+    };
+    save.addEventListener("click", submit);
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") submit(); });
+    return;
+  }
+
+  const rotate = root.querySelector("#rotateToken");
+  if (rotate) {
+    rotate.addEventListener("click", () => {
+      const box = root.querySelector("#tokenFormBox");
+      if (!box) return;
+      if (box.innerHTML) { box.innerHTML = ""; return; }
+      box.innerHTML = tokenFormHtml();
+      bindAccount(root);
+    });
+  }
+  const clear = root.querySelector("#clearToken");
+  if (clear) {
+    clear.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "清除令牌",
+        body: "清除后无法管理远端设备、DNS 与策略，只能看本机视角。随时可以重新粘贴。",
+        confirmText: "清除",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await del("/api/account");
+        S.account = null; S.devices = null; S.keys = null; S.users = null;
+        S.settings = null; S.dns = null; S.acl.loaded = false;
+        await loadAccount(true);
+        await loadHealth(true);
+        emit("health");
+        toast("已清除", "ok");
+        await load(root);
+      } catch (err) {
+        toast("清除失败：" + err.message, "bad");
+      }
+    });
+  }
+}
+
 function hostHint(host) {
   return host === "0.0.0.0"
     ? "绑定 0.0.0.0：同网段设备可以打开这个面板，需要口令。"
@@ -252,14 +433,22 @@ function bind(root) {
     const el = root.querySelector(sel);
     if (el) el.addEventListener("input", mark);
   });
-  ["#setReadonly", "#setOpenBrowser", "#setCheckUpdates"].forEach((sel) => {
+  ["#setReadonly", "#setOpenBrowser", "#setCheckUpdates", "#setWeb"].forEach((sel) => {
     const sw = root.querySelector(sel);
     if (!sw) return;
+    if (sel === "#setWeb" && !(S.panel && S.panel.desktop)) return;
     sw.addEventListener("click", () => {
       sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+      if (sel === "#setWeb") {
+        // Host choice follows web access: no browser access, no LAN address.
+        const host = root.querySelector("#setHost");
+        if (host) host.disabled = sw.getAttribute("aria-checked") !== "true";
+      }
       mark();
     });
   });
+
+  bindAccount(root);
 
   root.querySelector("#copyKey").addEventListener("click", () => {
     const value = root.querySelector("#keyValue").value;
@@ -279,12 +468,17 @@ function bind(root) {
 }
 
 function payload(root) {
+  const web = root.querySelector("#setWeb");
+  const webOn = web ? web.getAttribute("aria-checked") === "true" : (S.panel.web !== false);
   return {
-    host: root.querySelector("#setHost").value,
+    // With web access off the server forces loopback; sending the old host
+    // would silently be overruled, so send what will actually be saved.
+    host: webOn ? root.querySelector("#setHost").value : "127.0.0.1",
     port: Number(root.querySelector("#setPort").value || 0),
     readonly: root.querySelector("#setReadonly").getAttribute("aria-checked") === "true",
     openBrowser: root.querySelector("#setOpenBrowser").getAttribute("aria-checked") === "true",
     checkUpdates: root.querySelector("#setCheckUpdates").getAttribute("aria-checked") === "true",
+    web: webOn,
     theme: root.querySelector("#setTheme").value,
   };
 }
@@ -297,6 +491,7 @@ function isDirty(root) {
     || draft.readonly !== Boolean(panel.readonly)
     || draft.openBrowser !== Boolean(panel.openBrowser)
     || draft.checkUpdates !== (panel.checkUpdates !== false)
+    || draft.web !== (panel.web !== false)
     || draft.theme !== panel.theme;
 }
 

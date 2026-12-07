@@ -137,17 +137,23 @@ def doctor(args: argparse.Namespace,
 
 
 def start_server(args: argparse.Namespace,
-                 settings: Dict[str, Any]) -> "PanelService":
+                 settings: Dict[str, Any],
+                 desktop: bool = False) -> "PanelService":
     """Build the backend, bind the socket and start serving.
 
     Split out so the desktop shell and the CLI share every startup detail: the
     returned service owns the socket, which is what makes "restart from the
     settings page" possible without the operator finding a terminal.
+
+    ``desktop`` says a window will be attached to this process. It is what makes
+    "turn browser access off" survivable: the window can still get in, so the
+    gate can never shut out the only client that exists.
     """
     backend, cp = pick_backend(args)
     runtime = Runtime(backend, cp, host=args.host,
                       readonly=settings["readonly"], demo=args.demo,
-                      settings=settings, access_key=settings["accessKey"])
+                      settings=settings, access_key=settings["accessKey"],
+                      desktop=desktop)
     return PanelService(runtime, args.host, args.port).start()
 
 

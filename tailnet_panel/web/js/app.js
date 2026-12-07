@@ -19,18 +19,32 @@ import * as about from "./views/about.js";
 const VIEWS = { overview, devices, network, policy, account, local, settings,
   mcp: mcpView, logs, about };
 
-const NAV = [
-  { id: "overview", label: "概览", icon: "grid" },
-  { id: "devices", label: "设备", icon: "monitor", badge: "devices" },
-  { id: "network", label: "网络", icon: "globe" },
-  { id: "policy", label: "访问策略", icon: "shield", needToken: true },
-  { id: "account", label: "账户", icon: "users" },
-  { id: "local", label: "本机设置", icon: "laptop" },
-  { id: "mcp", label: "MCP", icon: "code" },
-  { id: "logs", label: "日志", icon: "wrap" },
-  { id: "settings", label: "面板设置", icon: "gear" },
-  { id: "about", label: "关于", icon: "info" },
+/* Ten pages in one flat list read as a pile. They are four kinds of thing:
+   what the tailnet looks like, how other software gets in, and how this
+   machine runs the panel. The first item stays label-less so the sidebar still
+   starts with a page rather than a heading. */
+const NAV_GROUPS = [
+  { id: "start", label: "", items: [
+    { id: "overview", label: "概览", icon: "grid" },
+  ] },
+  { id: "tailnet", label: "tailnet", items: [
+    { id: "devices", label: "设备", icon: "monitor", badge: "devices" },
+    { id: "network", label: "网络", icon: "globe" },
+    { id: "policy", label: "访问策略", icon: "shield", needToken: true },
+    { id: "account", label: "账户", icon: "users" },
+  ] },
+  { id: "access", label: "接入", items: [
+    { id: "mcp", label: "MCP", icon: "code" },
+    { id: "logs", label: "日志", icon: "wrap" },
+  ] },
+  { id: "machine", label: "本机", items: [
+    { id: "local", label: "本机设置", icon: "laptop" },
+    { id: "settings", label: "面板设置", icon: "gear" },
+    { id: "about", label: "关于", icon: "info" },
+  ] },
 ];
+
+const NAV = NAV_GROUPS.flatMap((group) => group.items);
 
 const viewEl = () => document.getElementById("view");
 
@@ -93,13 +107,21 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
 function paintNav() {
   const nav = document.getElementById("nav");
   const deviceCount = devices.deviceRows().length;
-  const items = NAV.filter((item) => !item.needToken || hasToken());
-  nav.innerHTML = `<div class="nav-label">tailnet</div>` + items.map((item) => {
-    const badge = item.badge === "devices" && deviceCount ? `<span class="cnt">${deviceCount}</span>` : "";
+  const visible = (item) => !item.needToken || hasToken();
+  const button = (item) => {
+    const badge = item.badge === "devices" && deviceCount
+      ? `<span class="cnt">${deviceCount}</span>` : "";
     return `<button class="nav-item" data-nav="${item.id}"
       ${S.view === item.id ? 'aria-current="page"' : ""}>
       ${icon(item.icon, 15)}<span>${esc(item.label)}</span>${badge}
     </button>`;
+  };
+
+  nav.innerHTML = NAV_GROUPS.map((group) => {
+    const items = group.items.filter(visible);
+    if (!items.length) return "";
+    const head = group.label ? `<div class="nav-label">${esc(group.label)}</div>` : "";
+    return `<div class="nav-group" data-group="${group.id}">${head}${items.map(button).join("")}</div>`;
   }).join("");
 
   nav.querySelectorAll("[data-nav]").forEach((btn) => {
@@ -166,12 +188,13 @@ const COMMANDS = [
   { id: "local", label: "跳到本机设置", icon: "laptop", run: () => go("local") },
   { id: "mcp", label: "MCP 服务与令牌", icon: "code", run: () => go("mcp") },
   { id: "logs", label: "查看操作日志", icon: "wrap", run: () => go("logs") },
+  { id: "settings", label: "跳到面板设置", icon: "gear", run: () => go("settings") },
   { id: "about", label: "关于与版本", icon: "info", run: () => go("about") },
   { id: "update", label: "检查更新", icon: "refresh", run: () => { go("about"); syncUpdate({ force: true }); } },
   { id: "netcheck", label: "跑一次网络体检", icon: "wifi", run: () => { S.netcheck = null; go("network"); } },
   { id: "theme", label: "切换深浅色", icon: "moon", run: cycleTheme },
   { id: "refresh", label: "刷新当前页", icon: "refresh", run: () => reload() },
-  { id: "token", label: "配置 / 更换 API 令牌", icon: "key", run: () => go("account") },
+  { id: "token", label: "配置 / 更换 API 令牌", icon: "key", run: () => go("settings") },
 ];
 
 let paletteIndex = 0;

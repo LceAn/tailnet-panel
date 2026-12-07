@@ -39,17 +39,22 @@ result is a page you keep open, not an app you launch.
 
 ## What you get
 
+Ten views, four groups. The sidebar is no longer one flat column: 概览 sits on
+its own, then **tailnet** (devices, network, policy, account), **接入 / access**
+(MCP, log) and **本机 / this machine** (this machine, panel settings, about).
+Grouping is only classification — 访问策略 still disappears without a token.
+
 | View | Needs an API token? | What it does |
 | --- | --- | --- |
 | **概览 / Overview** | no | Stat row with click-through filters, an 需要处理 list (expiring keys, unapproved routes, pending updates), this machine's status and a netcheck panel |
 | **设备 / Devices** | no | Device table with MagicDNS name, IPv4, OS, direct-vs-DERP path (with relay name), key-expiry badges; under every device sits one quiet line with its **private addresses** (domain / IPv4 / IPv6), one click to copy; click a row for a drawer that edits the control-plane side — tags, key expiry, authorisation, exit node, **per-route subnet approval** — as one diff |
 | **网络 / Network** | yes (DNS writes) | MagicDNS, nameservers and search paths, plus `tailscale netcheck` with DERP latency bars |
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
-| **账户 / Account** | yes | Token setup/rotation, members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks |
+| **账户 / Account** | yes | Members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks. The API token itself is configured in **面板设置** — it is panel configuration, not tailnet content |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
 | **MCP** | no | The panel itself becomes an MCP server: mint tokens, **scoped per capability** (read / devices:write / devices:delete / policy:write / dns:write), copy a client config — the Tailscale API key never leaves this machine |
 | **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter, search, clear; persisted to `operations.log` |
-| **面板设置 / Panel settings** | no | The panel itself: bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
+| **面板设置 / Panel settings** | no | **Account** (token state, rotate, a row-per-account list), **Web access switch**, bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
 | **关于 / About** | no | Version and install shape, Python and platform, uptime, where `config.json` / `panel.json` live, the Tailscale client it found, a copyable diagnostic block; the update check (release notes, assets with sizes, 忽略 this version) and project links |
 
 The UI ships in Chinese; the code, CLI and docs are in English. Adding a locale
@@ -178,6 +183,7 @@ config dir). It never touches your daemon and never goes into git:
 | `openBrowser` | whether a CLI start should open the browser |
 | `theme` | default theme for a fresh browser (`auto` / `light` / `dark`) |
 | `checkUpdates` | ask GitHub for the latest release after start (on by default; off means no request at all) |
+| `web` | whether browsers may open the panel (on by default); off pins the socket to `127.0.0.1` and admits only the desktop window |
 
 The UI for it is the 面板设置 page in the sidebar; the file is plain JSON, so
 hand-editing works too. `readonly` and `theme` take effect on save; **`host` and
@@ -195,6 +201,33 @@ Binding `0.0.0.0` does not mean open season: loopback clients (`127.0.0.1` /
 `::1`) never need a password, every other device gets a login page first and a
 wrong key is a 401. Comparison is constant-time, the key is only ever shown on the
 local machine, and the API refuses to accept a new key from the network.
+
+### Window only (`web: false`)
+
+This is a desktop app, not a website. Turning **允许浏览器访问** off in
+面板设置 → Web 访问 makes it behave like one:
+
+* saving it also pins the bind address to loopback and clears `allowLan` — a LAN
+  port nobody may open is only risk;
+* the window opens with a one-time `?k=`, which the server trades for an
+  `HttpOnly; SameSite=Strict` cookie and a 303 back to `/`, so the token never
+  stays in the address bar, history or a `Referer`;
+* any other browser gets a short explanation page (403) — not the login page, and
+  not the app;
+* **MCP is unaffected**: it authenticates with a bearer token and is not a
+  browser;
+* a CLI or `--shell browser` run cannot switch it off (the API answers 409):
+  there is no window left to get back in through.
+
+### The account lives in panel settings
+
+The API token decides what this panel may do, so it sits with the bind address
+and read-only switch. The 账户 page keeps what belongs to the tailnet — members,
+auth keys, tailnet settings, webhooks.
+
+One panel holds one account today; the card renders as a list already, so a second
+account is more rows rather than a second UI. The data shape and the migration
+path are in [docs/architecture.md](docs/architecture.md) (Chinese).
 
 ## Screenshots
 
@@ -292,7 +325,7 @@ choice — rotate it before you hand the URL to anyone.
    | `policy_file` | reading and writing the ACL policy |
    | `settings` | tailnet-wide toggles and key duration |
 
-3. Paste it into **账户管理**. The panel validates it against
+3. Paste it into **面板设置 → 账户**. The panel validates it against
    `/tailnet/-/devices` before saving; a bad token is rejected and discarded.
 
 Nothing is written to disk until that check passes.
@@ -415,7 +448,7 @@ Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "�
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 230 tests, no deps, no network
+python -m unittest discover -s tests -v          # 250 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data

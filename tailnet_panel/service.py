@@ -91,6 +91,10 @@ class PanelService:
     def url(self) -> str:
         return panel_url(self.runtime.running_host, self.runtime.running_port)
 
+    def shell_url(self) -> str:
+        """The address the desktop window opens (carries its session token)."""
+        return self.runtime.shell_url()
+
     def wait(self) -> None:
         """Block the calling thread until :meth:`stop` (or Ctrl+C)."""
         while True:

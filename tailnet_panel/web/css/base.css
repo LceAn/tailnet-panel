@@ -85,10 +85,13 @@ kbd {
 .brand-text b { font-size: 13px; letter-spacing: -0.01em; }
 .brand-text span { font-size: 10.5px; color: var(--muted-2); letter-spacing: 0.06em; text-transform: uppercase; }
 
-.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav { display: flex; flex-direction: column; }
+.nav-group { display: flex; flex-direction: column; gap: 2px; }
+/* Groups are separated by air, not rules: the sidebar is already bordered. */
+.nav-group + .nav-group { margin-top: 12px; }
 .nav-label {
   font-size: 10px; font-weight: 650; letter-spacing: 0.09em; text-transform: uppercase;
-  color: var(--muted-2); padding: 12px 10px 5px;
+  color: var(--muted-2); padding: 0 10px 4px;
 }
 .nav-item {
   display: flex; align-items: center; gap: 9px;

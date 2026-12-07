@@ -28,7 +28,7 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from . import __version__, appconfig, cli, qt_window
 from .config import config_dir
@@ -215,21 +215,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     if already_running(args.host, args.port):
         url = "http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host,
                                 args.port)
+        if not settings.get("web", True):
+            # The running instance holds its own session cookie; a fresh window
+            # would arrive without one and be refused. Its own window is the way in.
+            print("面板已经在 %s 运行，并且已关闭 Web 访问——请直接使用它自己的窗口。" % url,
+                  file=sys.stderr)
+            return 0
         print("面板已经在 %s 运行，直接打开窗口" % url, file=sys.stderr)
         return open_window(url, args) or 0
 
     try:
-        service = cli.start_server(args, settings)
+        service = cli.start_server(args, settings, desktop=True)
     except OSError as exc:
         print("cannot start server: %s" % exc, file=sys.stderr)
         return 2
 
     url = service.url()
 
-    print("Tailnet Panel %s — %s" % (__version__, url),
-          file=sys.stderr)
+    print("Tailnet Panel %s — %s%s" % (
+        __version__, url,
+        "（Web 访问已关闭，只在这个窗口里可用）" if service.runtime.web_gated else ""),
+        file=sys.stderr)
 
     if not args.window:
+        # Serving without a window is a diagnostic mode. If browser access is
+        # off, the plain URL would only reach the "closed" page, so hand out the
+        # window's URL — it is the one address that still works.
+        if service.runtime.web_gated:
+            print("以只带地址的方式运行；Web 访问已关闭，可用的地址是 %s"
+                  % service.shell_url(), file=sys.stderr)
         try:
             service.wait()
         except KeyboardInterrupt:
@@ -239,7 +253,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     try:
-        code = open_window(url, args)
+        code = open_window(service.shell_url(), args)
     finally:
         service.stop()
     return code

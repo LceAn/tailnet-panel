@@ -24,6 +24,7 @@ import json
 import logging
 import platform
 import re
+import secrets
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -84,6 +85,9 @@ LOGIN_CSP = (
 
 COOKIE_NAME = "tp_key"
 COOKIE_MAX_AGE = 30 * 24 * 3600  # a month; the key itself does not expire
+#: Names the desktop window's session, so 面板设置 can turn browser access off
+#: without also locking the window out of the server it is showing.
+COOKIE_SHELL = "tp_shell"
 
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{3,45}$")
 
@@ -123,7 +127,8 @@ class Runtime:
                  access_key: str = "",
                  updates: Optional[update.UpdateChecker] = None,
                  audit: Optional[audit_mod.AuditLog] = None,
-                 mcp_tokens: Optional[mcp_mod.TokenStore] = None) -> None:
+                 mcp_tokens: Optional[mcp_mod.TokenStore] = None,
+                 desktop: bool = False) -> None:
         self.backend = backend
         self.cp = controlplane
         self.readonly = readonly
@@ -140,6 +145,12 @@ class Runtime:
         self.running_host = host
         self.running_port = 0
         self.started = time.time()
+        # Only a desktop run can afford to refuse browsers: it owns a window
+        # that can still reach the server. A CLI or browser launch would be
+        # locking its own operator out, so 面板设置 will not let them turn web
+        # access off (see save_panel_settings).
+        self.desktop = bool(desktop)
+        self.shell_token = secrets.token_urlsafe(24) if self.desktop else ""
         # Injectable so tests can answer "a release exists" without the network.
         self.updates = updates or update.UpdateChecker(__version__)
         self.assets = static_assets()
@@ -184,6 +195,30 @@ class Runtime:
 
     def panel_url(self) -> str:
         return panel_url(self.running_host, self.running_port)
+
+    @property
+    def web_gated(self) -> bool:
+        """True when only the desktop window may talk to this server.
+
+        The desktop window always presents a session token, so the gate can be
+        switched on while it is running — it would otherwise shut out the very
+        page that holds the switch. A CLI or browser launch has no window, so
+        the gate never engages there and 面板设置 refuses to save it.
+        """
+        return bool(self.desktop and self.shell_token
+                    and not self.settings.get("web", True))
+
+    def shell_url(self) -> str:
+        """The URL the desktop window should open.
+
+        Always carries the session token: that is what plants the cookie, and
+        doing it unconditionally means turning browser access off mid-session
+        does not cut the window off on its next reload.
+        """
+        url = self.panel_url()
+        if not (self.desktop and self.shell_token):
+            return url
+        return "%s/?k=%s" % (url.rstrip("/"), self.shell_token)
 
     def health(self) -> Dict[str, Any]:
         info = self.backend.info()
@@ -378,6 +413,69 @@ class BaseHandler(BaseHTTPRequestHandler):
             self.send_json(401, {"error": "需要面板访问口令", "code": "unauthorized"})
             return False
         return True
+
+    # ---------------------------------------------------------- browser access
+    def shell_session(self) -> bool:
+        """True when this request comes from the window that owns the panel."""
+        token = self.runtime.shell_token
+        if not token:
+            return False
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE_SHELL and value:
+                return hmac.compare_digest(value.strip(), token)
+        return False
+
+    def web_allowed(self) -> bool:
+        """Browser access gate. Off means "the window, and nothing else"."""
+        return not self.runtime.web_gated or self.shell_session()
+
+    def accept_shell_token(self, query: Dict[str, list]) -> bool:
+        """Trade the one-time ``?k=`` for a cookie, then drop it from the URL.
+
+        The token is in a link, so it must not linger in history, in a Referer,
+        or in the address bar of a window someone screenshots.
+        """
+        token = self.runtime.shell_token
+        if not token:
+            return False
+        offered = (query.get("k") or [""])[0]
+        if not offered or not hmac.compare_digest(offered, token):
+            return False
+        cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
+            COOKIE_SHELL, token, COOKIE_MAX_AGE)
+        self.send_payload(303, b"", "text/plain; charset=utf-8",
+                          extra={"Location": "/", "Set-Cookie": cookie})
+        return True
+
+    def send_web_closed(self) -> None:
+        """A browser asked for a panel that is deliberately window-only."""
+        page = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web 访问已关闭 · Tailnet Panel</title>
+<style>
+ :root{color-scheme:light dark}
+ body{margin:0;min-height:100vh;display:grid;place-items:center;
+   font:15px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif;
+   background:#f6f7f9;color:#1c1f24}
+ .card{max-width:520px;padding:32px 34px;border-radius:16px;background:#fff;
+   box-shadow:0 10px 40px -24px rgba(16,24,40,.35)}
+ h1{margin:0 0 10px;font-size:18px;letter-spacing:-.01em}
+ p{margin:0 0 10px;color:#475467}
+ code{background:#f2f4f7;padding:1px 5px;border-radius:5px;font-size:13px}
+ .hint{font-size:13px;color:#667085}
+ @media (prefers-color-scheme:dark){
+  body{background:#121417;color:#e6e8ec}
+  .card{background:#1a1d21;box-shadow:none;border:1px solid #282c31}
+  p{color:#a3aab5}code{background:#23272c}.hint{color:#8b93a0}}
+</style></head><body><div class="card">
+ <h1>Web 访问已关闭</h1>
+ <p>这个面板被设置为<strong>只在桌面窗口里使用</strong>，浏览器访问一律拒绝。</p>
+ <p class="hint">请在面板所在的电脑上打开桌面窗口；想恢复浏览器访问，到
+ <code>面板设置 → Web 访问</code> 重新打开。</p>
+</div></body></html>"""
+        self.send_payload(403, page.encode("utf-8"), "text/html; charset=utf-8")
 
     # ------------------------------------------------------------- audit trail
     def client_ip(self) -> str:
@@ -575,6 +673,17 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return self.send_login_page()
             return self.send_json(401, {"error": "需要面板访问口令", "code": "unauthorized"})
 
+        # The window trades its one-time ?k= for a cookie; after that the token
+        # never appears in a URL again.
+        if path in ("/", "/index.html") and self.accept_shell_token(query):
+            return
+
+        if not self.web_allowed() and path != "/api/health":
+            if path.startswith("/api/"):
+                return self.send_json(
+                    403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
+            return self.send_web_closed()
+
         if path in ("/", "/index.html"):
             return self.send_asset("index.html")
         if path == "/favicon.ico":
@@ -628,6 +737,12 @@ class BaseHandler(BaseHTTPRequestHandler):
         # read-only mode must not make it impossible to get back in.
         if path == "/api/app/login":
             return self.handle_login()
+
+        # With browser access off, only the desktop window writes. MCP already
+        # answered above: it authenticates on its own and is not a browser.
+        if not self.web_allowed():
+            return self.send_json(
+                403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
 
         # Panel settings are handled before the tailnet write gate on purpose:
         # read-only protects the tailnet, and turning it off again must stay
@@ -719,6 +834,9 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
     def do_PATCH(self) -> None:  # noqa: N802
+        if not self.web_allowed():
+            return self.send_json(
+                403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
         if not self.require_write():
             return
         url = urlparse(self.path)
@@ -738,6 +856,10 @@ class BaseHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         url = urlparse(self.path)
         query = parse_qs(url.query)
+
+        if not self.web_allowed():
+            return self.send_json(
+                403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
 
         # Revoking a credential and clearing the record of past actions are
         # panel-level operations, not tailnet writes: they must work even when
@@ -793,6 +915,10 @@ class BaseHandler(BaseHTTPRequestHandler):
             "lanUrl": self.runtime.lan_url(),
             "demo": self.runtime.demo,
             "localClient": self.client_is_local(),
+            # Web access: what was saved, whether the gate is actually on, and
+            # whether this process has a window that could survive turning it on.
+            "webGated": self.runtime.web_gated,
+            "desktop": bool(self.runtime.desktop),
         })
         return view
 
@@ -878,6 +1004,14 @@ class BaseHandler(BaseHTTPRequestHandler):
         merged = dict(self.runtime.settings)
         merged.update(accepted)
         merged = appconfig.ensure_access_key(appconfig.sanitize(merged))
+        if not merged.get("web", True) and not self.runtime.desktop:
+            # There is no window to keep the way in: the operator is looking at
+            # this very page in a browser. Saving would brick their own access,
+            # so the request is refused instead of honoured-then-regretted.
+            raise PanelError(
+                "当前不是桌面窗口运行，关掉 Web 访问会把自己锁在外面。"
+                "请用桌面版打开面板再改这一项。",
+                code="desktop_only", status=409)
         appconfig.save_settings(merged)
         self.apply_panel_settings(merged)
         LOG.info("panel settings saved — %s", appconfig.describe(merged))
