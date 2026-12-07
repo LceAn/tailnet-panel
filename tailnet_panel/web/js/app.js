@@ -12,9 +12,12 @@ import * as policy from "./views/policy.js";
 import * as account from "./views/account.js";
 import * as local from "./views/local.js";
 import * as settings from "./views/settings.js";
+import * as mcpView from "./views/mcp.js";
+import * as logs from "./views/logs.js";
 import * as about from "./views/about.js";
 
-const VIEWS = { overview, devices, network, policy, account, local, settings, about };
+const VIEWS = { overview, devices, network, policy, account, local, settings,
+  mcp: mcpView, logs, about };
 
 const NAV = [
   { id: "overview", label: "概览", icon: "grid" },
@@ -23,6 +26,8 @@ const NAV = [
   { id: "policy", label: "访问策略", icon: "shield", needToken: true },
   { id: "account", label: "账户", icon: "users" },
   { id: "local", label: "本机设置", icon: "laptop" },
+  { id: "mcp", label: "MCP", icon: "code" },
+  { id: "logs", label: "日志", icon: "wrap" },
   { id: "settings", label: "面板设置", icon: "gear" },
   { id: "about", label: "关于", icon: "info" },
 ];
@@ -159,6 +164,8 @@ const COMMANDS = [
   { id: "policy", label: "跳到访问策略", icon: "shield", run: () => go("policy"), needToken: true },
   { id: "account", label: "跳到账户", icon: "users", run: () => go("account") },
   { id: "local", label: "跳到本机设置", icon: "laptop", run: () => go("local") },
+  { id: "mcp", label: "MCP 服务与令牌", icon: "code", run: () => go("mcp") },
+  { id: "logs", label: "查看操作日志", icon: "wrap", run: () => go("logs") },
   { id: "about", label: "关于与版本", icon: "info", run: () => go("about") },
   { id: "update", label: "检查更新", icon: "refresh", run: () => { go("about"); syncUpdate({ force: true }); } },
   { id: "netcheck", label: "跑一次网络体检", icon: "wifi", run: () => { S.netcheck = null; go("network"); } },

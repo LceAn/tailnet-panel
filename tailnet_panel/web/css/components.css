@@ -140,6 +140,22 @@ tr:hover .acts, .acts:focus-within { opacity: 1; }
 .devname .host { font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .devname .sub { font-size: 10.5px; color: var(--muted-2); font-family: var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The device's private addresses, one click each. Deliberately quiet: it is
+   reference data, not a status, and it must not compete with the host name. */
+.devaddr {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  margin-top: 2px; font: 10.5px/1.5 var(--mono); color: var(--muted-2); min-width: 0;
+}
+.devaddr > .ic { flex: 0 0 auto; opacity: 0.65; }
+.devaddr .dsep { opacity: 0.45; }
+.devaddr .addr {
+  all: unset; cursor: copy; max-width: 100%;
+  padding: 0 3px; margin: 0 -3px; border-radius: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-bottom: 1px dashed transparent;
+}
+.devaddr .addr:hover { color: var(--accent); border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.devaddr .addr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dot { width: 6px; height: 6px; border-radius: 99px; display: inline-block; background: var(--muted-2); }
 .dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
 .dot.warn { background: var(--warn); }
@@ -343,3 +359,26 @@ a.btn { text-decoration: none; }
 .copyable { cursor: pointer; border-radius: 4px; transition: background 0.12s ease; }
 .copyable:hover { background: var(--surface-3); }
 .copyable:hover::after { content: " ⧉"; color: var(--muted-2); }
+
+/* --------------------------------------------------------------- code block */
+/* Config snippets and one-time secrets. Scrolls rather than wraps: a wrapped
+   token is a token someone copies with a line break in the middle. */
+.code-block {
+  margin: 0; padding: 11px 13px; max-height: 220px; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: 9px; font: 11.5px/1.6 var(--mono); color: var(--text-2);
+  white-space: pre; overflow-wrap: normal;
+}
+.code-block:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ------------------------------------------------------------- scope picker */
+.scope-picks { display: flex; flex-direction: column; gap: 6px; }
+.scope-pick {
+  display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px;
+  border: 1px solid var(--border-soft); border-radius: 9px;
+  background: var(--surface-2); cursor: pointer;
+}
+.scope-pick:hover { border-color: var(--border-strong); }
+.scope-pick input { margin-top: 2px; accent-color: var(--accent); }
+.scope-pick > span { display: flex; flex-direction: column; gap: 1px; font-size: 12px; }
+.scope-pick .dsc { color: var(--muted); font-size: 11px; line-height: 1.5; }

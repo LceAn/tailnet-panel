@@ -272,6 +272,7 @@
 }
 .result-line.bad { border-color: color-mix(in srgb, var(--bad) 35%, var(--border)); background: var(--bad-soft); color: var(--bad); }
 .result-line.good { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); background: var(--ok-soft); color: var(--ok); }
+.result-line.warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); background: var(--warn-soft); color: var(--warn); }
 .result-line .ln {
   font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radius: 4px;
   background: color-mix(in srgb, currentColor 12%, transparent);

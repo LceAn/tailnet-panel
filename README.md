@@ -42,11 +42,13 @@ result is a page you keep open, not an app you launch.
 | View | Needs an API token? | What it does |
 | --- | --- | --- |
 | **概览 / Overview** | no | Stat row with click-through filters, an 需要处理 list (expiring keys, unapproved routes, pending updates), this machine's status and a netcheck panel |
-| **设备 / Devices** | no | Device table with MagicDNS name, IPv4, OS, direct-vs-DERP path (with relay name), key-expiry badges; click a row for a drawer that edits the control-plane side — tags, key expiry, authorisation, exit node, **per-route subnet approval** — as one diff |
+| **设备 / Devices** | no | Device table with MagicDNS name, IPv4, OS, direct-vs-DERP path (with relay name), key-expiry badges; under every device sits one quiet line with its **private addresses** (domain / IPv4 / IPv6), one click to copy; click a row for a drawer that edits the control-plane side — tags, key expiry, authorisation, exit node, **per-route subnet approval** — as one diff |
 | **网络 / Network** | yes (DNS writes) | MagicDNS, nameservers and search paths, plus `tailscale netcheck` with DERP latency bars |
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Token setup/rotation, members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
+| **MCP** | no | The panel itself becomes an MCP server: mint tokens, **scoped per capability** (read / devices:write / devices:delete / policy:write / dns:write), copy a client config — the Tailscale API key never leaves this machine |
+| **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter, search, clear; persisted to `operations.log` |
 | **面板设置 / Panel settings** | no | The panel itself: bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
 | **关于 / About** | no | Version and install shape, Python and platform, uptime, where `config.json` / `panel.json` live, the Tailscale client it found, a copyable diagnostic block; the update check (release notes, assets with sizes, 忽略 this version) and project links |
 
@@ -196,6 +198,20 @@ local machine, and the API refuses to accept a new key from the network.
 
 ## Screenshots
 
+Every device carries its private addresses on a quiet second line — domain, IPv4,
+IPv6 — each copying on click:
+
+![Devices](docs/screenshots/device.png)
+
+MCP lends the panel's capabilities to other tools; tokens are scoped per
+capability, and the Tailscale key stays on this machine:
+
+![MCP](docs/screenshots/mcp.png)
+
+The 日志 page answers "who changed that, and did it work":
+
+![Log](docs/screenshots/logs.png)
+
 The policy editor validates the draft, tells you which rule lines would let a
 given user or `IP:port` through, and only then writes — with an `If-Match` guard:
 
@@ -222,10 +238,14 @@ gets a sentence in the card; the panel never waits on it.
 ## How it works
 
 ```
-browser  ──HTTP──▶  127.0.0.1:8724 (Python, stdlib)  ──CLI──▶  local tailscaled
-                            │
+browser      ──HTTP──▶  127.0.0.1:8724 (Python, stdlib)  ──CLI──▶  local tailscaled
+other tools  ──MCP───▶  127.0.0.1:8724/mcp (panel token)      │
                             └────HTTPS (only if you add a token)────▶ api.tailscale.com
 ```
+
+Both entry points share one process and one config: the browser is guarded by the
+access key plus `X-Panel`, MCP by a scoped bearer token, and everything either of
+them does lands in the same log.
 
 The panel deliberately does **not** speak to the LocalAPI pipe/socket. That
 interface is private and unstable; the CLI is slower but survives upgrades. Each
@@ -249,6 +269,8 @@ devices. So:
 | Input validation | IP arguments are parsed as IP literals before being passed to a subprocess, and no shell is involved anywhere |
 | LAN access key | Binding `0.0.0.0` generates a key: non-loopback clients without the cookie/header get a 401, and the login page itself is served under `default-src 'none'` |
 | Panel settings | Writing them needs `X-Panel` + a same-origin `Origin`, but is **exempt from read-only mode** — otherwise turning read-only on would be a one-way door |
+| MCP tokens | Not the panel key: `Bearer tnpmcp_…`, stored as SHA-256 only, scoped per capability, revocable one by one, mintable only from this machine; every write tool is refused while the panel is read-only |
+| Audit trail | Writes, logins and MCP calls are persisted; failures and refused calls are recorded the same way |
 
 Threat model, in one line: a malicious web page in your browser, or another
 unprivileged local user. Both are covered by the rows above. Exposing the panel on
@@ -274,6 +296,69 @@ choice — rotate it before you hand the URL to anyone.
    `/tailnet/-/devices` before saving; a bad token is rejected and discarded.
 
 Nothing is written to disk until that check passes.
+
+## MCP: lend the capability, not the key
+
+The panel can act as an MCP server. Other tools (Claude Desktop, Cursor, your own
+scripts) talk to **the panel** and present a **panel-issued token**, not
+`tskey-api-…`. The reason is mundane: the Tailscale token is all-or-nothing, one
+per account, cannot be revoked per client, and does not say who used it.
+
+1. Open **MCP**, endpoint `http://127.0.0.1:8724/mcp`;
+2. **新建令牌**, tick only the capabilities that client needs;
+3. the secret is shown once — paste it into the client config:
+
+```json
+{
+  "mcpServers": {
+    "tailnet-panel": {
+      "type": "http",
+      "url": "http://127.0.0.1:8724/mcp",
+      "headers": { "Authorization": "Bearer tnpmcp_…" }
+    }
+  }
+}
+```
+
+Scopes are enforced at the tool list, not just at call time: a token without
+`devices:delete` does not see `delete_device` at all.
+
+| Scope | Unlocks | Tools |
+| --- | --- | --- |
+| `read` | status, devices, ACL, DNS, whois | `tailnet_status` `list_devices` `get_device` `get_acl` `get_dns` `whois` |
+| `devices:write` | rename, tags, authorisation, key expiry, routes | `update_device` |
+| `devices:delete` | remove a device from the tailnet | `delete_device` |
+| `policy:write` | write the ACL file | `set_acl` |
+| `dns:write` | MagicDNS, nameservers, search paths | `set_dns` |
+
+Details worth knowing:
+
+- Transport is the **stateless form of streamable HTTP**: one POST to `/mcp`, one
+  JSON response. No SSE, no session id; `GET /mcp` answers 405.
+- Tokens live in `mcp.json` as SHA-256 digests only. Revoking one takes effect on
+  the next call; `lastUsed` and a call counter are kept.
+- Read-only mode rejects every write tool regardless of scope.
+- Tokens can only be **minted locally**: a LAN session with the access key cannot
+  create credentials for other machines.
+- Every call lands in the 日志 page with the token's name, so "which client
+  deleted that device" is answerable.
+
+## Logging
+
+The 日志 page records **writes, logins and MCP calls** — browsing writes nothing:
+
+| Field | Example |
+| --- | --- |
+| time | `14:03:21` (dated when not today) |
+| source | panel / MCP, plus the token name |
+| action | `device.name`, `acl.save`, `mcp.delete_device` |
+| target | device id, token name, DNS sub-resource |
+| result | ok / failed, with the reason (a missing scope counts as failed) |
+| duration, IP | milliseconds, client address |
+
+`operations.log` sits next to `panel.json`, one JSON object per line, rotated at
+1 MiB into a single `.log.1`. Refused writes are recorded too — "someone tried to
+delete a device and was blocked" is the useful half of an audit trail.
 
 ## CLI
 
@@ -320,13 +405,17 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `POST`/`DELETE` | `/api/cp/keys` | create (capabilities + expiry) · revoke |
 | `GET`/`PATCH` | `/api/cp/settings` | tailnet settings (PATCH applies only the fields you send) |
 | `GET`/`POST` | `/api/cp/dns?sub=` | `nameservers`, `searchpaths`, `preferences` |
+| `POST` | `/mcp` | the MCP endpoint: JSON-RPC 2.0, `Authorization: Bearer tnpmcp_…`, stateless HTTP |
+| `GET` | `/api/mcp` | MCP state: switch, endpoint, scopes, tools, tokens (never secrets) |
+| `POST` | `/api/mcp/token` | mint a token (local clients only), returned once; `DELETE /api/mcp/token?id=` revokes |
+| `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`error`; DELETE clears it |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
 
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v          # 165 tests, no deps, no network
+python -m unittest discover -s tests -v          # 230 tests, no deps, no network
 node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser (Node 20+)
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data

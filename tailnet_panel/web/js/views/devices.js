@@ -2,7 +2,7 @@
 
 import { S, hasToken } from "../state.js";
 import { loadSnapshot, loadDevices, loadAccount } from "../data.js";
-import { esc, icon, bytes, relTime, expiryPill, osLabel, osName, toast, switchHtml } from "../ui.js";
+import { esc, icon, bytes, relTime, expiryPill, osLabel, osName, toast, switchHtml, copy } from "../ui.js";
 import { openDeviceDrawer } from "../device-drawer.js";
 
 export const meta = {
@@ -139,6 +139,12 @@ export async function render(root) {
   root.addEventListener("click", (ev) => {
     const act = ev.target.closest("[data-act]");
     if (act) {
+      // Address chips carry their own value, so they work without a row index.
+      if (act.dataset.act === "copy") {
+        ev.stopPropagation();
+        copy(act.dataset.value, act.dataset.label || "已复制");
+        return;
+      }
       const row = visibleRows()[Number(act.dataset.row)];
       if (!row) return;
       ev.stopPropagation();
@@ -155,13 +161,31 @@ export async function render(root) {
 
 async function handleRowAction(action, row) {
   if (action === "copy-ip") {
-    const { copy } = await import("../ui.js");
     return copy(row.ipv4 || row.ipv6, "IP 已复制");
   }
   if (action === "drawer") {
     return openDeviceDrawer(row, { onChanged: () => render(document.getElementById("view")) });
   }
   return null;
+}
+
+/* The private side of a device: what you would actually type into ssh, a
+   browser, or a config file. One line, one click per value — this is the thing
+   people copy all day, and picking it out of the IP column character by
+   character was the annoying part. */
+function addrLine(row) {
+  const chips = [];
+  const fqdn = row.name && row.name.includes(".") && row.name !== row.hostname ? row.name : "";
+  if (fqdn) chips.push(chip(fqdn, "域名已复制"));
+  if (row.ipv4) chips.push(chip(row.ipv4, "IPv4 已复制"));
+  if (row.ipv6) chips.push(chip(row.ipv6, "IPv6 已复制"));
+  if (!chips.length) return "";
+  return `<div class="devaddr">${icon("link", 11)}${chips.join(`<span class="dsep">·</span>`)}</div>`;
+}
+
+function chip(value, note) {
+  return `<button type="button" class="addr" data-act="copy" data-value="${esc(value)}"
+    data-label="${esc(note)}" title="点击复制 ${esc(value)}">${esc(value)}</button>`;
 }
 
 function shellHtml() {
@@ -243,6 +267,7 @@ function rowsHtml() {
               ${badges.join(" ")}
             </div>
             <div class="sub">${esc(row.user || row.name)}</div>
+            ${addrLine(row)}
           </div>
         </div>
       </td>

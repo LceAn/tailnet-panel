@@ -14,6 +14,8 @@ export const S = {
   panel: null,             // this panel's own config (panel.json)
   about: null,             // version, runtime facts, links (关于 page)
   update: null,            // latest release as the server last saw it
+  mcp: null,               // MCP endpoint, scopes, tokens
+  log: null,               // audit entries, newest first
   acl: {
     raw: "",
     etag: "",

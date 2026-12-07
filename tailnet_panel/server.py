@@ -32,6 +32,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__, appconfig, update
+from . import audit as audit_mod
+from . import mcp as mcp_mod
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
 
@@ -119,7 +121,9 @@ class Runtime:
                  readonly: bool = False, demo: bool = False,
                  settings: Optional[Dict[str, Any]] = None,
                  access_key: str = "",
-                 updates: Optional[update.UpdateChecker] = None) -> None:
+                 updates: Optional[update.UpdateChecker] = None,
+                 audit: Optional[audit_mod.AuditLog] = None,
+                 mcp_tokens: Optional[mcp_mod.TokenStore] = None) -> None:
         self.backend = backend
         self.cp = controlplane
         self.readonly = readonly
@@ -144,6 +148,14 @@ class Runtime:
         self.apply_host(host)
         self.config_file = str(config_path())
         self.settings_file = str(appconfig.settings_path())
+        # Demo data is fake, so fake history and fake credentials must not
+        # outlive the process: both stores go memory-only there.
+        if audit is None:
+            audit = audit_mod.AuditLog(None if demo else audit_mod.default_path())
+        if mcp_tokens is None:
+            mcp_tokens = mcp_mod.TokenStore(None if demo else mcp_mod.default_path())
+        self.audit = audit
+        self.mcp = mcp_tokens
         # Set by whoever owns the listening socket (see service.PanelService).
         # With it the panel can apply a new bind address without the operator
         # hunting down the terminal, so a missing hook is a real limitation and
@@ -169,6 +181,9 @@ class Runtime:
             return ""
         address = local_lan_ip()
         return "http://%s:%d" % (address, self.running_port) if address else ""
+
+    def panel_url(self) -> str:
+        return panel_url(self.running_host, self.running_port)
 
     def health(self) -> Dict[str, Any]:
         info = self.backend.info()
@@ -364,13 +379,45 @@ class BaseHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    # ------------------------------------------------------------- audit trail
+    def client_ip(self) -> str:
+        address = (self.client_address or ("",))[0]
+        return str(address or "")
+
+    def record(self, action: str, *, actor: str = "panel", source: str = "web",
+               target: str = "", result: str = "ok", error: str = "",
+               detail: Optional[Dict[str, Any]] = None,
+               ms: Optional[int] = None) -> None:
+        self.runtime.audit.record(action, actor=actor, source=source, target=target,
+                                  result=result, error=error, detail=detail,
+                                  ip=self.client_ip(), ms=ms)
+
+    def audited(self, action: str, fn: Callable[[], Any], *, target: str = "",
+                detail: Optional[Dict[str, Any]] = None) -> Any:
+        """Run a write, then record it — success and failure alike.
+
+        The failure is recorded *and* re-raised: the caller's normal error path
+        still decides the HTTP status, this only makes sure the attempt left a
+        trace, which is the half of an audit trail that matters.
+        """
+        started = time.time()
+        try:
+            value = fn()
+        except Exception as exc:  # noqa: BLE001 - recorded, then handled by api()
+            self.record(action, target=target, result="error", error=str(exc),
+                        detail=detail, ms=int((time.time() - started) * 1000))
+            raise
+        self.record(action, target=target, result="ok", detail=detail,
+                    ms=int((time.time() - started) * 1000))
+        return value
+
     def send_login_page(self, note: str = "") -> None:
         body = login_page(note).encode("utf-8")
         self.send_payload(401, body, "text/html; charset=utf-8",
                           extra={"Content-Security-Policy": LOGIN_CSP,
                                  "Cache-Control": "no-store"})
 
-    def read_body(self) -> Dict[str, Any]:
+    def read_raw(self) -> bytes:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -378,8 +425,121 @@ class BaseHandler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             raise PanelError("请求体过大", code="too_large", status=413)
         if length <= 0:
-            return {}
-        raw = self.rfile.read(length)
+            return b""
+        return self.rfile.read(length)
+
+    # --------------------------------------------------------------------- MCP
+    def bearer(self) -> str:
+        raw = (self.headers.get("Authorization") or "").strip()
+        if raw.lower().startswith("bearer "):
+            return raw[7:].strip()
+        return ""
+
+    def send_mcp_error(self, status: int, message: str,
+                       code: int = -32000) -> None:
+        body = json.dumps({"jsonrpc": "2.0", "id": None,
+                           "error": {"code": code, "message": message}},
+                          ensure_ascii=False).encode("utf-8")
+        self.send_payload(status, body, "application/json; charset=utf-8")
+
+    def handle_mcp(self) -> None:
+        """The MCP endpoint: one JSON-RPC POST, one JSON answer.
+
+        No session id and no SSE stream — this is the stateless form of the
+        streamable HTTP transport, which is all a local tool needs. Auth is a
+        panel token, not the panel's access key: the key is for humans at a
+        browser, the token is for programs and carries its own scopes.
+        """
+        if not self.host_allowed():
+            return self.send_mcp_error(403, "Host 头不在允许列表内")
+        if not self.origin_allowed():
+            return self.send_mcp_error(403, "跨站请求被拒绝")
+        if not self.runtime.settings.get("mcp", True):
+            return self.send_mcp_error(403, "MCP 服务已在面板设置里关闭")
+
+        entry = self.runtime.mcp.verify(self.bearer())
+        if entry is None:
+            self.record("auth.mcp", actor="anonymous", source="mcp", result="error",
+                        error="令牌缺失、无效或已撤销")
+            body = json.dumps({"jsonrpc": "2.0", "id": None,
+                               "error": {"code": -32001,
+                                         "message": "缺少或无效的 MCP 令牌"}},
+                              ensure_ascii=False).encode("utf-8")
+            self.send_payload(401, body, "application/json; charset=utf-8",
+                              extra={"WWW-Authenticate": 'Bearer realm="tailnet-panel"'})
+            return
+
+        try:
+            raw = self.read_raw()
+        except PanelError as exc:
+            return self.send_mcp_error(exc.status, exc.message)
+        if not raw:
+            return self.send_mcp_error(400, "请求体为空", code=-32700)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self.send_mcp_error(400, "请求体不是合法 JSON", code=-32700)
+
+        self.runtime.mcp.touch(entry["id"])
+        reply = mcp_mod.handle(self.runtime, entry, payload, self.client_ip())
+        if reply is None:  # notifications only
+            self.send_payload(202, b"", "application/json; charset=utf-8")
+            return
+        self.send_json(200, reply)
+
+    def mcp_view(self) -> Dict[str, Any]:
+        return mcp_mod.view(self.runtime)
+
+    def create_mcp_token(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        # A LAN session that already has the access key could mint credentials
+        # for other machines; keep minting local, where the panel is trusted.
+        if not self.client_is_local():
+            raise PanelError("MCP 令牌只能在本机创建", code="forbidden", status=403)
+        scopes = body.get("scopes")
+        if isinstance(scopes, str):
+            scopes = [scopes]
+        if not isinstance(scopes, list):
+            scopes = []
+        entry, secret = self.runtime.mcp.create(str(body.get("name") or ""), scopes)
+        self.record("mcp.token.create", target=entry["name"],
+                    detail={"scopes": entry["scopes"], "prefix": entry["prefix"]})
+        return {"ok": True, "token": secret, "entry": entry}
+
+    def revoke_mcp_token(self, query: Dict[str, list]) -> Dict[str, Any]:
+        token_id = (query.get("id", [""])[0] or "").strip()
+        if not token_id:
+            raise PanelError("缺少 id", code="bad_request", status=400)
+        entry = next((item for item in self.runtime.mcp.list() if item["id"] == token_id), None)
+        changed = self.runtime.mcp.revoke(token_id)
+        if not changed:
+            raise PanelError("令牌不存在或已撤销", code="not_found", status=404)
+        self.record("mcp.token.revoke", target=(entry or {}).get("name") or token_id)
+        return {"ok": True}
+
+    # --------------------------------------------------------------------- log
+    def log_view(self, query: Dict[str, list]) -> Dict[str, Any]:
+        try:
+            limit = int((query.get("limit", ["200"])[0] or "200"))
+        except ValueError:
+            limit = 200
+        return {
+            "entries": self.runtime.audit.read(
+                limit,
+                kind=(query.get("kind", [""])[0] or ""),
+                query=(query.get("q", [""])[0] or "")),
+            "total": self.runtime.audit.count(),
+            "path": self.runtime.audit.path,
+            "persistent": self.runtime.audit.persistent,
+            "now": time.time(),
+        }
+
+    def clear_log(self) -> Dict[str, Any]:
+        removed = self.runtime.audit.clear()
+        self.record("log.clear", detail={"removed": removed})
+        return {"ok": True, "removed": removed}
+
+    def read_body(self) -> Dict[str, Any]:
+        raw = self.read_raw()
         if not raw:
             return {}
         try:
@@ -399,6 +559,16 @@ class BaseHandler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path
         query = parse_qs(url.query)
+
+        # Streamable HTTP: a GET would open an SSE stream, which this server does
+        # not offer. Saying so with the right status is what the spec asks for.
+        if path == "/mcp":
+            return self.send_payload(
+                405,
+                json.dumps({"jsonrpc": "2.0", "id": None,
+                            "error": {"code": -32000, "message": "只支持 POST"}}).encode("utf-8"),
+                "application/json; charset=utf-8",
+                extra={"Allow": "POST"})
 
         if not self.authorized():
             if path in ("/", "/index.html"):
@@ -433,6 +603,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/cp/webhooks": self.runtime.cp.webhooks,
             "/api/local/whois": lambda: self.whois(query),
             "/api/ping": lambda: self.ping(query),
+            "/api/mcp": self.mcp_view,
+            "/api/log": lambda: self.log_view(query),
         }
         handler = routes.get(path)
         if handler is None:
@@ -447,6 +619,11 @@ class BaseHandler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path, query = url.path, parse_qs(url.query)
 
+        # MCP is a program-to-program endpoint: it authenticates with a bearer
+        # token, not with the browser rules (X-Panel, same-origin, cookie).
+        if path == "/mcp":
+            return self.handle_mcp()
+
         # Login has to run before the write gate: the caller has no key yet, and
         # read-only mode must not make it impossible to get back in.
         if path == "/api/app/login":
@@ -455,18 +632,24 @@ class BaseHandler(BaseHTTPRequestHandler):
         # Panel settings are handled before the tailnet write gate on purpose:
         # read-only protects the tailnet, and turning it off again must stay
         # possible from the page that turned it on.
-        if path in ("/api/app/settings", "/api/app/key", "/api/app/restart"):
+        if path in ("/api/app/settings", "/api/app/key", "/api/app/restart",
+                    "/api/mcp/token"):
             if not self.panel_write():
                 return
             if path == "/api/app/restart":
-                return self.api(self.restart_panel)
+                return self.api(lambda: self.audited("panel.restart", self.restart_panel))
             try:
                 body = self.read_body()
             except Exception as exc:  # noqa: BLE001
                 return self.fail(exc)
             if path == "/api/app/settings":
-                return self.api(lambda: self.save_panel_settings(body))
-            return self.api(self.rotate_panel_key)
+                return self.api(lambda: self.audited(
+                    "panel.settings",
+                    lambda: self.save_panel_settings(body),
+                    detail={"fields": sorted(body)}))
+            if path == "/api/mcp/token":
+                return self.api(lambda: self.create_mcp_token(body))
+            return self.api(lambda: self.audited("panel.key", self.rotate_panel_key))
 
         if not self.require_write():
             return
@@ -476,27 +659,41 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.fail(exc)
 
         if path == "/api/local/prefs":
-            return self.api(lambda: self.runtime.backend.set_prefs(body))
+            return self.api(lambda: self.audited(
+                "local.prefs", lambda: self.runtime.backend.set_prefs(body),
+                detail={"fields": sorted(body)}))
 
         if path == "/api/local/conn":
             action = (query.get("action", ["up"])[0] or "up").lower()
             if action not in ("up", "down"):
                 return self.send_json(400, {"error": "action 只能是 up/down", "code": "bad_request"})
-            return self.api(lambda: self.runtime.backend.conn(action))
+            return self.api(lambda: self.audited(
+                "local.conn", lambda: self.runtime.backend.conn(action),
+                detail={"action": action}))
 
         if path == "/api/account":
-            return self.api(lambda: self.save_token(body))
+            return self.api(lambda: self.audited("account.token", lambda: self.save_token(body)))
 
         if path == "/api/cp/device":
             device_id = (query.get("id", [""])[0] or "").strip()
             action = (query.get("action", [""])[0] or "").strip()
             if not device_id or not action:
                 return self.send_json(400, {"error": "缺少 id 或 action", "code": "bad_request"})
-            return self.api(lambda: self.runtime.cp.device_action(device_id, action, body))
+            detail = {"action": action}
+            for key in ("name", "tags", "authorized", "keyExpiryDisabled", "routes", "setExitNode"):
+                if key in body:
+                    detail[key] = body[key]
+            return self.api(lambda: self.audited(
+                "device." + action,
+                lambda: self.runtime.cp.device_action(device_id, action, body),
+                target=device_id, detail=detail))
 
         if path == "/api/cp/acl":
-            return self.api(lambda: self.runtime.cp.acl_put(
-                str(body.get("acl") or ""), str(body.get("etag") or "")))
+            return self.api(lambda: self.audited(
+                "acl.save",
+                lambda: self.runtime.cp.acl_put(str(body.get("acl") or ""),
+                                                str(body.get("etag") or "")),
+                detail={"bytes": len(str(body.get("acl") or ""))}))
 
         if path == "/api/cp/acl/validate":
             return self.api(lambda: self.runtime.cp.acl_validate(str(body.get("acl") or "")))
@@ -508,11 +705,16 @@ class BaseHandler(BaseHTTPRequestHandler):
                 str(body.get("acl") or ""), kind, target))
 
         if path == "/api/cp/keys":
-            return self.api(lambda: self.runtime.cp.key_create(body))
+            return self.api(lambda: self.audited(
+                "key.create", lambda: self.runtime.cp.key_create(body),
+                detail={"fields": sorted(body)}))
 
         if path == "/api/cp/dns":
             sub = (query.get("sub", [""])[0] or "").strip()
-            return self.api(lambda: self.runtime.cp.dns_set(sub, body))
+            return self.api(lambda: self.audited(
+                "dns." + (sub or "preferences"),
+                lambda: self.runtime.cp.dns_set(sub, body),
+                target=sub, detail={"fields": sorted(body)}))
 
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -526,29 +728,48 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.fail(exc)
 
         if url.path == "/api/cp/settings":
-            return self.api(lambda: self.runtime.cp.settings_update(body))
+            return self.api(lambda: self.audited(
+                "tailnet.settings",
+                lambda: self.runtime.cp.settings_update(body),
+                detail={"fields": sorted(body)}))
 
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
     def do_DELETE(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        query = parse_qs(url.query)
+
+        # Revoking a credential and clearing the record of past actions are
+        # panel-level operations, not tailnet writes: they must work even when
+        # the panel is in read-only mode.
+        if url.path in ("/api/mcp/token", "/api/log"):
+            if not self.panel_write():
+                return
+            if url.path == "/api/log":
+                return self.api(self.clear_log)
+            return self.api(lambda: self.revoke_mcp_token(query))
+
         if not self.require_write():
             return
-        url = urlparse(self.path)
 
         if url.path == "/api/account":
-            return self.api(self.clear_token)
+            return self.api(lambda: self.audited("account.token.clear", self.clear_token))
 
         if url.path == "/api/cp/device":
-            device_id = (parse_qs(url.query).get("id", [""])[0] or "").strip()
+            device_id = (query.get("id", [""])[0] or "").strip()
             if not device_id:
                 return self.send_json(400, {"error": "缺少 id", "code": "bad_request"})
-            return self.api(lambda: self.runtime.cp.device_delete(device_id))
+            return self.api(lambda: self.audited(
+                "device.delete", lambda: self.runtime.cp.device_delete(device_id),
+                target=device_id))
 
         if url.path == "/api/cp/keys":
-            key_id = (parse_qs(url.query).get("id", [""])[0] or "").strip()
+            key_id = (query.get("id", [""])[0] or "").strip()
             if not key_id:
                 return self.send_json(400, {"error": "缺少 id", "code": "bad_request"})
-            return self.api(lambda: self.runtime.cp.key_delete(key_id))
+            return self.api(lambda: self.audited(
+                "key.delete", lambda: self.runtime.cp.key_delete(key_id),
+                target=key_id))
 
         self.send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -604,6 +825,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             "paths": {
                 "config": self.runtime.config_file,
                 "settings": self.runtime.settings_file,
+                "audit": self.runtime.audit.path,
+                "mcp": self.runtime.mcp.path,
                 "web": str(WEB_DIR),
             },
             "tailscale": tailscale,
@@ -702,8 +925,10 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not expected:
             return self.send_json(400, {"error": "面板未启用访问口令", "code": "no_key"})
         if not hmac.compare_digest(str(body.get("key") or "").strip(), expected):
+            self.record("auth.login", result="error", error="口令不正确")
             time.sleep(0.35)  # make guessing even duller than the entropy already is
             return self.send_json(401, {"error": "口令不正确", "code": "unauthorized"})
+        self.record("auth.login", detail={"client": "browser"})
         cookie = ("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict"
                   % (COOKIE_NAME, expected, COOKIE_MAX_AGE))
         self.send_payload(200, b'{"ok": true}', "application/json; charset=utf-8",

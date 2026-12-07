@@ -4,6 +4,49 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] — 2026-12-07
+
+The panel stopped being only a place where *you* click things: it now lends its
+capabilities to other tools through MCP, with scopes instead of the account-wide
+Tailscale key, and it writes down everything it did.
+
+### Added
+
+* **MCP server** (`tailnet_panel/mcp.py`, `POST /mcp`) — streamable HTTP,
+  stateless: one JSON-RPC POST, one JSON answer. Tools: `tailnet_status`,
+  `list_devices`, `get_device`, `update_device`, `delete_device`, `get_acl`,
+  `set_acl`, `get_dns`, `set_dns`, `whois`.
+* **Scoped tokens** (`tnpmcp_…`): `read`, `devices:write`, `devices:delete`,
+  `policy:write`, `dns:write`. `tools/list` only advertises what the token may
+  call, so a read-only token cannot even see `delete_device`. Secrets are stored
+  as SHA-256, shown once, revocable individually, counted and timestamped on use;
+  minting is local-only so a LAN session cannot create credentials.
+* **MCP page** — switch, endpoint with copy, a ready-to-paste client config, the
+  token table, the scope/permission matrix and the tool catalogue.
+* **Audit log** (`tailnet_panel/audit.py`, `operations.log`) — one JSON object per
+  line, rotated at 1 MiB with one backup. Every write (panel settings, device
+  actions, ACL, DNS, keys, tokens), every login attempt and every MCP call is
+  recorded with actor, source IP, result and duration. Refused writes are kept
+  too, including "this token tried to delete a device without the scope".
+* **日志 page** — newest first, filters (面板 / MCP / 失败), search, one-click
+  clear (which is itself recorded).
+* `mcp` in `panel.json` turns the endpoint off entirely.
+
+### Changed
+
+* `/api/app/about` now reports the audit and MCP file paths.
+* The device table gained a quiet second line under every device with its
+  **private addresses** — MagicDNS name, IPv4, IPv6 — each copying on click. The
+  address you paste into `ssh` was previously something you selected by hand out
+  of a table cell.
+
+### Notes
+
+* The audit log is deliberately not a request log: a page that refreshes every
+  two seconds would bury the one line that matters.
+* Demo mode keeps both stores in memory, so a `--demo` run leaves no fake
+  history or credentials behind.
+
 ## [1.4.0] — 2026-12-06
 
 There is now a 关于 page, and the panel tells you when a newer release exists

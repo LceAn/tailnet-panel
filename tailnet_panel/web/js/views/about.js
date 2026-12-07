@@ -272,6 +272,8 @@ function paintEnv(root) {
           <span class="small muted-2">${esc(tailscale.exe || "")}</span></dd>
         <dt>令牌文件</dt><dd title="${esc(paths.config || "")}">${esc(prettyPath(paths.config))}</dd>
         <dt>设置文件</dt><dd title="${esc(paths.settings || "")}">${esc(prettyPath(paths.settings))}</dd>
+        <dt>操作日志</dt><dd title="${esc(paths.audit || "")}">${esc(paths.audit ? prettyPath(paths.audit) : "仅本次运行")}</dd>
+        <dt>MCP 令牌</dt><dd title="${esc(paths.mcp || "")}">${esc(paths.mcp ? prettyPath(paths.mcp) : "仅本次运行")}</dd>
       </dl>
       <div class="inline-form" style="margin-top:12px">
         <button class="btn sm" id="copyInfo">${icon("copy", 12)} 复制诊断信息</button>

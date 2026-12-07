@@ -16,9 +16,17 @@
 
 ![概览](docs/screenshots/overview.png)
 
-逐台设备管理（密钥永不过期 / 授权 / 出口节点 / 按已宣告网段批准子网路由）：
+逐台设备管理（密钥永不过期 / 授权 / 出口节点 / 按已宣告网段批准子网路由），每行下面那一小行是它的私域地址，点一下复制：
 
 ![设备管理](docs/screenshots/device.png)
+
+MCP：把面板的能力借给别的工具，令牌按权限细分 —— 官方 API Key 不出这台机器：
+
+![MCP](docs/screenshots/mcp.png)
+
+日志：谁在什么时候改了什么、失败了还是成功，都在这里：
+
+![日志](docs/screenshots/logs.png)
 
 访问策略编辑器：先校验、再模拟「谁能访问什么」（会指出命中的规则行并跳过去），最后带 ETag 保存：
 
@@ -44,16 +52,18 @@
 - **没有遥测。** 服务只绑 `127.0.0.1`，只和本机 daemon 说话。唯一会出网的是两个可选动作：你主动填 API 令牌后的远端设备管理，以及**问一次 GitHub 有没有新版本**（只发一个公开文档的 GET，不带你机器上的任何信息；6 小时最多一次，可在「面板设置」里关掉）。
 - **零依赖。** 只用标准库，一个进程，一个目录。
 
-## 八个页面
+## 十个页面
 
 | 页面        | 需要令牌吗     | 能做什么                                                                                                |
 | --------- | --------- | --------------------------------------------------------------------------------------------------- |
 | **概览**    | 不需要       | 五个可点筛选的统计卡、需要处理清单（密钥将过期 / 待批准路由 / 可更新）、本机状态卡、网络体检（DERP 延迟条形图）                                     |
-| **设备**    | 不需要       | 设备表：MagicDNS 名、IPv4、系统、直连/中继及其节点、密钥过期徽标；点任意一行打开抽屉，改标签、密钥过期、授权、出口节点、**按已宣告网段逐条批准子网路由**，一次提交成一个 diff |
+| **设备**    | 不需要       | 设备表：MagicDNS 名、IPv4、系统、直连/中继及其节点、密钥过期徽标；每台设备下面一行是它的**私域地址**（域名 / IPv4 / IPv6），点一下即复制；点任意一行打开抽屉，改标签、密钥过期、授权、出口节点、**按已宣告网段逐条批准子网路由**，一次提交成一个 diff |
 | **网络**    | 写 DNS 需要  | MagicDNS、域名服务器、搜索域的增删与保存，以及 `tailscale netcheck` 体检面板                                               |
 | **访问策略**  | 需要        | HuJSON 编辑器（语法高亮、行号、自动换行）；校验草稿不落盘；**模拟**某用户或 `IP:端口` 会被哪些规则命中，并跳到对应行；实时结构大纲；常用片段插入；保存带 ETag 冲突保护 |
 | **账户**    | 需要        | 令牌配置/轮换、成员列表、访问密钥（新建 / 吊销）、tailnet 全局设置（审批、自动更新、HTTPS、流日志、密钥有效期）、Webhook |
 | **本机设置**  | 不需要       | 连接/断开、切换出口节点、宣告子网路由、接受子网路由、接受 Tailscale DNS、ShieldsUp、出口节点 LAN 访问、自动更新、`whois` 反查         |
+| **MCP**   | 不需要       | 面板自己变成一个 MCP 服务：建令牌、**按权限细分**（读 / 改设备 / 删设备 / 改策略 / 改 DNS）、给客户端复制配置；Tailscale API Key 留在这台机器上 |
+| **日志**    | 不需要       | 每一次写操作、登录与 MCP 调用：时间、来源、动作、对象、结果、耗时、IP；可筛选、搜索、清空，写入 `operations.log`                           |
 | **面板设置**  | 不需要       | 面板自身：监听地址（仅本机 / 局域网）、端口、局域网访问口令、只读模式、默认主题、检查更新开关、配置文件位置与启动命令                                    |
 | **关于**    | 不需要       | 版本与运行方式、Python/系统、已运行时长、令牌与设置文件路径、Tailscale 客户端版本、一键复制诊断信息；更新检查（说明 + 各产物下载链接 + 忽略此版本），以及项目链接 |
 
@@ -174,10 +184,13 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 ## 它怎么工作
 
 ```
-浏览器  ──HTTP──▶  127.0.0.1:8724（Python 标准库）  ──CLI──▶  本机 tailscaled
-                        │
+浏览器     ──HTTP──▶  127.0.0.1:8724（Python 标准库）  ──CLI──▶  本机 tailscaled
+别的工具   ──MCP───▶  127.0.0.1:8724/mcp（面板令牌）        │
                         └────HTTPS（只有你填了令牌才会）────▶ api.tailscale.com
 ```
+
+两条入口共用同一个进程、同一份配置：浏览器用口令/`X-Panel` 守卫，MCP 用带权限范围的
+Bearer 令牌；两边干的每件事都写进同一个日志。
 
 **刻意不走 LocalAPI**：那是私有接口，不稳定，绑上去就等着某天升级后炸掉。CLI 慢一点，但能一直用。`tailscale status --json` 有 2 秒缓存，刷新页面不会刷出一堆进程。
 
@@ -197,6 +210,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | 输入校验     | IP 参数先按 IP 字面量解析再交给子进程，全程不经过 shell                                            |
 | 局域网口令    | 绑 `0.0.0.0` 时自动生成访问口令：非回环客户端未持 cookie/header 一律 401，登录页自身 CSP 收紧到 `default-src 'none'` |
 | 面板设置     | 写设置要过 `X-Panel` + 同源校验，但**不受只读模式限制**（否则打开只读就再也关不掉了）              |
+| MCP 令牌     | 不是面板口令：`Bearer tnpmcp_…`，只存 SHA-256、按权限细分、可单独撤销；只能在本机创建；只读模式下写入工具全拒 |
+| 操作日志     | 写操作、登录、MCP 调用都落盘；失败与「越权尝试」同样记录                                            |
 
 一句话威胁模型：浏览器里的恶意网页，或同一台机器上的其他普通用户。上面几行都能挡住。把面板挂到局域网（`--allow-lan` 或「面板设置」里选局域网）之后，多了一层访问口令，同网段的人拿到口令前只能看到登录页 —— 但口令强度就等于你的口德，转给别人之前先重置。
 
@@ -215,6 +230,62 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 3. 粘进 **账户管理**。保存前会先调 `/tailnet/-/devices` 验证，令牌无效直接拒绝并丢弃。
 
 验证通过之前不会往磁盘写任何东西。
+
+## MCP：把能力借出去，而不是把令牌交出去
+
+面板自己可以当一个 MCP 服务。别的工具（Claude Desktop、Cursor、自己写的脚本）连的是
+**面板**，拿的是**面板签发的令牌**——不是 `tskey-api-…`。理由很直接：官方令牌是全权的、
+撤销不了单个客户端、也不记谁用了它。
+
+1. 打开「MCP」页，端点默认 `http://127.0.0.1:8724/mcp`；
+2. 「新建令牌」，勾权限（只勾需要的），名称写清楚是给谁用的；
+3. 令牌只显示一次，粘进客户端配置：
+
+```json
+{
+  "mcpServers": {
+    "tailnet-panel": {
+      "type": "http",
+      "url": "http://127.0.0.1:8724/mcp",
+      "headers": { "Authorization": "Bearer tnpmcp_…" }
+    }
+  }
+}
+```
+
+权限是分开的，勾了什么才出现什么工具（没勾的工具连 `tools/list` 里都看不到）：
+
+| 权限             | 能做什么                     | 对应工具 |
+| -------------- | ------------------------ | ---- |
+| `read`         | 状态、设备清单与详情、ACL、DNS、whois | `tailnet_status` `list_devices` `get_device` `get_acl` `get_dns` `whois` |
+| `devices:write` | 改名、标签、批准、密钥过期、路由        | `update_device` |
+| `devices:delete` | 从 tailnet 移除设备（不可撤销）    | `delete_device` |
+| `policy:write` | 写入 ACL（建议带 etag）         | `set_acl` |
+| `dns:write`    | MagicDNS / 域名服务器 / 搜索域    | `set_dns` |
+
+细节：
+
+- 传输是 **streamable HTTP 的无状态形式**：一个 POST 到 `/mcp`，一个 JSON 响应；没有 SSE、没有 session，`GET /mcp` 返回 405。
+- 令牌存 `mcp.json`，文件里只有 SHA-256 摘要；撤销立刻生效，`lastUsed` / 调用次数会记下来。
+- 面板处于只读模式时，令牌的写入工具一律被拒。
+- 令牌**只能在本机创建**（局域网会话即使有口令也不能签发），这样凭据不会从远程页面流出去。
+- 每个调用都进「日志」页，带令牌名——"是谁把设备删了"有答案。
+
+## 日志
+
+「日志」页记的是**写操作、登录与 MCP 调用**，浏览不记：
+
+| 字段 | 例子 |
+| --- | --- |
+| 时间 | `14:03:21`（不是今天的带日期） |
+| 来源 | 面板 / MCP（+ 令牌名） |
+| 动作 | `device.name`、`acl.save`、`mcp.delete_device` |
+| 对象 | 设备 ID、令牌名、DNS 子项 |
+| 结果 | 成功 / 失败（失败的带原因，权限不足也算失败） |
+| 耗时 / IP | 毫秒数、来源地址 |
+
+写到 `operations.log`（和 `panel.json` 同目录），一行一个 JSON，超过 1 MiB 轮转一份
+`.log.1`。日志可以筛选、搜索、清空；**被拒绝的写操作也会记**——"谁试图删设备但被拒"是审计里最有用的一半。
 
 ## 命令行参数
 
@@ -261,13 +332,17 @@ powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1
 | `POST`/`DELETE`       | `/api/cp/keys`                    | 新建（能力 + 有效期）/ 吊销                   |
 | `GET`/`PATCH`         | `/api/cp/settings`                | tailnet 全局设置（PATCH 只改提交的字段）          |
 | `GET`/`POST`          | `/api/cp/dns?sub=`                | `nameservers`、`searchpaths`、`preferences` |
+| `POST`                | `/mcp`                            | MCP 端点：JSON-RPC 2.0，`Authorization: Bearer tnpmcp_…`，无状态 HTTP |
+| `GET`                 | `/api/mcp`                        | MCP 状态：开关、端点、权限、工具清单、令牌列表（不含密钥） |
+| `POST`                | `/api/mcp/token`                  | 新建令牌（仅本机），返回一次明文；`DELETE /api/mcp/token?id=` 撤销 |
+| `GET`/`DELETE`        | `/api/log?limit=&kind=&q=`        | 操作日志：`kind` 取 `panel`/`mcp`/`error`；DELETE 清空 |
 
 错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
 
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v          # 165 个测试，无依赖、不联网
+python -m unittest discover -s tests -v          # 230 个测试，无依赖、不联网
 node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON 解析（Node 20+）
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态
