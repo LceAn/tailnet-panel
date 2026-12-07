@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, appconfig, update
 from . import audit as audit_mod
+from . import guard as guard_mod
 from . import hub as hub_mod
 from . import mcp as mcp_mod
 from .config import config_path
@@ -130,6 +131,7 @@ class Runtime:
                  audit: Optional[audit_mod.AuditLog] = None,
                  mcp_tokens: Optional[mcp_mod.TokenStore] = None,
                  hub_store: Optional[hub_mod.HubStore] = None,
+                 guard_store: Optional[guard_mod.GuardStore] = None,
                  desktop: bool = False) -> None:
         self.backend = backend
         self.cp = controlplane
@@ -169,9 +171,12 @@ class Runtime:
             mcp_tokens = mcp_mod.TokenStore(None if demo else mcp_mod.default_path())
         if hub_store is None:
             hub_store = hub_mod.HubStore(None if demo else hub_mod.default_path())
+        if guard_store is None:
+            guard_store = guard_mod.GuardStore(None if demo else guard_mod.default_path())
         self.audit = audit
         self.mcp = mcp_tokens
         self.hub = hub_store
+        self.guard = guard_store
         # Set by whoever owns the listening socket (see service.PanelService).
         # With it the panel can apply a new bind address without the operator
         # hunting down the terminal, so a missing hook is a real limitation and
@@ -714,6 +719,49 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.record("hub.binding.test", target=ident, detail={"tools": result["count"]})
         return result
 
+    # ------------------------------------------------------------------- guard
+    def guard_view(self) -> Dict[str, Any]:
+        return guard_mod.view(self.runtime)
+
+    def save_guard(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        # Weakening the audit is a local act, for the same reason adding a
+        # credential is: a LAN session that guessed the key must not be able to
+        # turn the guard off and then approve its own deletion.
+        self._hub_write_guard()
+        settings = self.runtime.guard.save(body)
+        self.record("guard.settings", detail={"fields": sorted(body)})
+        return {"ok": True, "settings": settings, "guard": self.guard_view()}
+
+    def decide_approval(self, approve: bool, body: Dict[str, Any]) -> Dict[str, Any]:
+        ident = str(body.get("id") or "").strip()
+        if not ident:
+            raise PanelError("缺少审批编号", code="bad_request", status=400)
+        by = str(body.get("by") or "面板")[:60]
+        record = self.runtime.guard.decide(ident, approve, by=by)
+        if record is None:
+            raise PanelError("没有这个审批编号，可能已经超时", code="not_found", status=404)
+        self.record("guard.approve" if approve else "guard.reject", target=ident,
+                    detail={"tool": record.get("tool"), "level": record.get("level")})
+        return {"ok": True, "approval": record}
+
+    def test_guard_model(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """One sample call through the model, so a typo is found here, not at 3am."""
+        self._hub_write_guard()
+        model = (self.runtime.guard.settings().get("model") or {})
+        if not model.get("model") or not model.get("endpoint"):
+            raise PanelError("先填审计模型的地址和模型名", code="bad_request", status=400)
+        tool = str(body.get("tool") or "delete_repository")[:80]
+        args = body.get("arguments")
+        if not isinstance(args, dict):
+            args = {"repo": "acme/website", "force": True}
+        answer = guard_mod.judge(model, name=tool, description="示例：删除一个仓库",
+                                 args=args, verdict={"level": "review", "why": "会删除数据"})
+        self.record("guard.model.test", target=tool,
+                    result="ok" if answer.get("ok") else "error",
+                    error=str(answer.get("error") or ""),
+                    detail={"action": answer.get("action"), "ms": answer.get("ms")})
+        return answer
+
     # --------------------------------------------------------------------- log
     def log_view(self, query: Dict[str, list]) -> Dict[str, Any]:
         try:
@@ -814,6 +862,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/ping": lambda: self.ping(query),
             "/api/mcp": self.mcp_view,
             "/api/hub": self.hub_view,
+            "/api/guard": self.guard_view,
             "/api/log": lambda: self.log_view(query),
         }
         handler = routes.get(path)
@@ -853,7 +902,8 @@ class BaseHandler(BaseHTTPRequestHandler):
         # possible from the page that turned it on.
         if path in ("/api/app/settings", "/api/app/key", "/api/app/restart",
                     "/api/mcp/token", "/api/hub/binding", "/api/hub/profile",
-                    "/api/hub/test"):
+                    "/api/hub/test", "/api/guard", "/api/guard/approve",
+                    "/api/guard/deny", "/api/guard/test"):
             if not self.panel_write():
                 return
             if path == "/api/app/restart":
@@ -877,6 +927,14 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return self.api(lambda: self.save_hub_binding(body))
             if path == "/api/hub/profile":
                 return self.api(lambda: self.save_hub_profile(body))
+            if path == "/api/guard":
+                return self.api(lambda: self.save_guard(body))
+            if path == "/api/guard/approve":
+                return self.api(lambda: self.decide_approval(True, body))
+            if path == "/api/guard/deny":
+                return self.api(lambda: self.decide_approval(False, body))
+            if path == "/api/guard/test":
+                return self.api(lambda: self.test_guard_model(body))
             return self.api(lambda: self.audited("panel.key", self.rotate_panel_key))
 
         if not self.require_write():
@@ -1072,6 +1130,7 @@ class BaseHandler(BaseHTTPRequestHandler):
                 "audit": self.runtime.audit.path,
                 "mcp": self.runtime.mcp.path,
                 "hub": self.runtime.hub.path,
+                "guard": self.runtime.guard.path,
                 "web": str(WEB_DIR),
             },
             "tailscale": tailscale,

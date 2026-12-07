@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
+from . import guard as guard_mod
 from .config import config_path, save_config
 from .errors import PanelError
 
@@ -342,9 +343,24 @@ def _schema(properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
 _EMPTY = _schema({}, [])
 
 
+def _approval_status(runtime: Any, args: Dict[str, Any]) -> Any:
+    store = getattr(runtime, "guard", None)
+    if store is None:
+        raise ToolError("这个面板没有启用审计")
+    return guard_mod.approval_result(store, args)
+
+
 def tools() -> List[Dict[str, Any]]:
     """The catalogue. Each entry: metadata, required scope, and a runner."""
     return [
+        {
+            "name": guard_mod.APPROVAL_TOOL_NAME,
+            "scope": "read",
+            "title": guard_mod.APPROVAL_TOOL["title"],
+            "description": guard_mod.APPROVAL_TOOL["description"],
+            "inputSchema": guard_mod.APPROVAL_TOOL["inputSchema"],
+            "run": _approval_status,
+        },
         {
             "name": "tailnet_status",
             "scope": "read",
@@ -489,6 +505,8 @@ def instructions() -> str:
         "Tailnet Panel 的 MCP 服务。它代理本机已配置的 Tailscale 控制面，"
         "权限由面板签发的令牌决定：没有写入权限的令牌看不到写入工具。"
         "读取类操作不消耗额外凭据；写入类操作都会记录在面板的「日志」页。"
+        "所有调用还会经过面板的自动审计：删除设备、重写 ACL 这类动作会被挂起，"
+        "等待人工批准，返回里带审批编号，之后用 approval_status 取回结果。"
     )
 
 
@@ -510,6 +528,23 @@ def _call_tool(runtime: Any, entry: Dict[str, Any], params: Dict[str, Any],
     if not isinstance(args, dict):
         raise RpcError(INVALID_PARAMS, "arguments 必须是对象")
 
+    # Answered before the scope check: a token whose call is parked must be able
+    # to come back and read the decision, even if it never had another scope.
+    if name == guard_mod.APPROVAL_TOOL_NAME:
+        store = getattr(runtime, "guard", None)
+        if store is None:
+            return _error_result("这个面板没有启用审计，没有审批记录。")
+        # Listing the queue is a read; fetching one id is not, because the id is
+        # already the caller's own — that way a delete-only token can still see
+        # the outcome of the call it just made.
+        if not str(args.get("id") or "").strip() \
+                and "read" not in (entry.get("scopes") or []):
+            return _error_result("列出待审批需要 read 权限；带上审批编号查询则不需要。")
+        result = guard_mod.approval_result(store, args)
+        _audit(runtime, entry, client_ip, name, args,
+               "error" if result.get("isError") else "ok", "", time.time())
+        return result
+
     tool = next((item for item in tools() if item["name"] == name), None)
     if tool is None:
         raise RpcError(INVALID_PARAMS, "未知工具：%s" % name)
@@ -523,21 +558,29 @@ def _call_tool(runtime: Any, entry: Dict[str, Any], params: Dict[str, Any],
         _audit(runtime, entry, client_ip, name, args, "error", "只读模式", time.time())
         return _error_result("面板处于只读模式，MCP 写入已被拒绝")
 
-    started = time.time()
-    try:
-        value = tool["run"](runtime, args)
-    except PanelError as exc:
-        _audit(runtime, entry, client_ip, name, args, "error", exc.message, started)
-        return _error_result("%s：%s" % (exc.message, exc.hint) if exc.hint else exc.message)
-    except Exception as exc:  # noqa: BLE001 - a tool failure is a result, not a crash
-        _audit(runtime, entry, client_ip, name, args, "error", str(exc), started)
-        return _error_result("调用失败：%s" % exc)
+    def run() -> Dict[str, Any]:
+        started = time.time()
+        try:
+            value = tool["run"](runtime, args)
+        except PanelError as exc:
+            _audit(runtime, entry, client_ip, name, args, "error", exc.message, started)
+            return _error_result("%s：%s" % (exc.message, exc.hint) if exc.hint else exc.message)
+        except Exception as exc:  # noqa: BLE001 - a tool failure is a result, not a crash
+            _audit(runtime, entry, client_ip, name, args, "error", str(exc), started)
+            return _error_result("调用失败：%s" % exc)
 
-    _audit(runtime, entry, client_ip, name, args, "ok", "", started)
-    return {
-        "content": [{"type": "text", "text": _dump(value)}],
-        "isError": False,
-    }
+        _audit(runtime, entry, client_ip, name, args, "ok", "", started)
+        return {
+            "content": [{"type": "text", "text": _dump(value)}],
+            "isError": False,
+        }
+
+    return guard_mod.guarded(
+        runtime, name=name, exposed=name, args=args,
+        annotations={"readOnlyHint": tool["scope"] == "read"},
+        profile={"id": "", "label": "面板工具"},
+        binding={"id": "", "label": "面板工具"}, entry=entry, ip=client_ip,
+        description=tool.get("description") or "", run=run)
 
 
 def _dump(value: Any) -> str:
@@ -636,6 +679,11 @@ def view(runtime: Any) -> Dict[str, Any]:
     """State for the MCP page: settings, endpoint, scopes, tools, tokens."""
     store: TokenStore = runtime.mcp
     tokens = store.list()
+    guard_store = getattr(runtime, "guard", None)
+    guard = None
+    if guard_store is not None:
+        guard = {"enabled": guard_store.enabled, "mode": guard_store.mode,
+                 "pending": len(guard_store.pending())}
     return {
         "enabled": bool(runtime.settings.get("mcp", True)),
         "endpoint": "%s/mcp" % runtime.panel_url(),
@@ -647,5 +695,6 @@ def view(runtime: Any) -> Dict[str, Any]:
                   for tool in tools()],
         "tokens": tokens,
         "count": len(tokens),
+        "guard": guard,
         "audit": bool(getattr(runtime, "audit", None)),
     }

@@ -41,7 +41,7 @@ MAX_MEMORY = 2000
 
 #: Actions that count as "the panel changed something", for the UI filter.
 WRITE_PREFIXES = ("panel.", "device.", "acl.", "dns.", "key.", "account.",
-                  "local.", "tailnet.", "mcp.token", "log.")
+                  "local.", "tailnet.", "mcp.token", "log.", "hub.", "guard.")
 
 
 def default_path() -> Path:
@@ -209,4 +209,6 @@ def _kind_filter(kind: str):
         return lambda entry: entry.get("result") != "ok"
     if kind == "auth":
         return lambda entry: str(entry.get("action", "")).startswith("auth.")
+    if kind == "guard":
+        return lambda entry: str(entry.get("action", "")).startswith("guard.")
     return None

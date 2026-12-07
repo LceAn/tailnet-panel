@@ -126,12 +126,19 @@ function hubCard(hubView) {
   const bindings = hubView.bindings || [];
   const profiles = hubView.profiles || [];
   const empty = !bindings.length;
+  const guard = hubView.guard;
+  const guardPill = !guard ? "" : `<span class="pill ${guard.enabled
+    ? (guard.mode === "shadow" ? "warn" : "ok") : "bad"}"
+    title="所有调用都会经过审计；点左侧「审计」查看规则与待审批">${guard.enabled
+      ? (guard.mode === "shadow" ? "影子审计" : "审计中") : "审计关"}
+    ${guard.pending ? ` · ${guard.pending} 待审` : ""}</span>`;
 
   return `<div class="card">
     <div class="card-head">
       <div class="grow"><h2>${icon("bolt", 14)} 中枢</h2>
         <p>把外部 MCP 服务接到这里：凭据只留在这台机器，任何设备拿一个面板令牌就能用</p></div>
       <span class="inline-form">
+        ${guardPill}
         <button class="btn sm" id="newBinding">${icon("plus", 12)} 添加账号</button>
         <button class="btn sm primary" id="newProfile" ${empty ? "disabled" : ""}>${icon("plus", 12)} 新建 Profile</button>
       </span>

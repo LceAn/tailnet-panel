@@ -15,6 +15,8 @@ export const S = {
   about: null,             // version, runtime facts, links (关于 page)
   update: null,            // latest release as the server last saw it
   mcp: null,               // MCP endpoint, scopes, tokens
+  guard: null,             // rules, model state, approval queue
+  guardPending: 0,         // badge count, refreshed by the shell
   log: null,               // audit entries, newest first
   acl: {
     raw: "",

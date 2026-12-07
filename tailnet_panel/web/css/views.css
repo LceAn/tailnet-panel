@@ -425,3 +425,25 @@
 .linkrow b { font-weight: 600; }
 .linkrow a:hover, a.linkrow:hover { background: var(--surface-2); }
 .linkrow.static:hover { background: transparent; }
+
+/* 审计 ------------------------------------------------------------------- */
+/* The queue is the point of the page. A pending deletion that looks like every
+   other row is a pending deletion nobody approves. */
+.card.approval-live {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 12%, transparent);
+}
+.rowline.appr { align-items: flex-start; padding: 13px 0; }
+.rowline.appr .acts { flex-direction: column; align-items: stretch; gap: 4px; }
+.rowline.appr .acts .btn { justify-content: center; }
+.rowline.appr .lb .linkbtn { font-size: 10.5px; color: var(--muted-2); }
+.rowline.appr .lb .linkbtn:hover { color: var(--accent); }
+.appr-args { margin-top: 6px; }
+.appr-args > summary {
+  cursor: pointer; font-size: 11px; color: var(--muted-2);
+  list-style: none; display: inline-flex; align-items: center; gap: 4px;
+}
+.appr-args > summary::before { content: "▸"; font-size: 9px; }
+.appr-args[open] > summary::before { content: "▾"; }
+.appr-args > summary:hover { color: var(--text-2); }
+.appr-args .code-block { margin-top: 6px; max-height: 170px; font-size: 11px; }

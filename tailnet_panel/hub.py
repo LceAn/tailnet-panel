@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
+from . import guard as guard_mod
 from .config import config_path, save_config
 from .errors import PanelError
 from .mcp import (INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
@@ -557,6 +558,27 @@ def catalog(store: HubStore, profile: Dict[str, Any],
     return tools, errors
 
 
+#: Tools the hub answers itself, in every profile. ``approval_status`` is how a
+#: caller picks up a call the audit parked, so it has to exist even when no
+#: upstream is reachable — otherwise a pending decision would be unreachable.
+BUILTIN_TOOLS: List[Dict[str, Any]] = [{
+    "name": guard_mod.APPROVAL_TOOL_NAME,
+    "upstreamName": guard_mod.APPROVAL_TOOL_NAME,
+    "binding": "",
+    "title": guard_mod.APPROVAL_TOOL["title"],
+    "description": guard_mod.APPROVAL_TOOL["description"],
+    "inputSchema": guard_mod.APPROVAL_TOOL["inputSchema"],
+    "annotations": dict(guard_mod.APPROVAL_TOOL["annotations"]),
+}]
+
+
+def catalog_with_builtins(runtime: Any, profile: Dict[str, Any],
+                          *, fresh: bool = False) -> Tuple[List[Dict[str, Any]],
+                                                           List[Tuple[str, str]]]:
+    tools, errors = catalog(runtime.hub, profile, fresh=fresh)
+    return tools + [dict(item) for item in BUILTIN_TOOLS], errors
+
+
 def resolve(tools: Sequence[Dict[str, Any]], name: str,
             args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Find the tool a client meant.
@@ -592,7 +614,7 @@ def _public_tool(tool: Dict[str, Any]) -> Dict[str, Any]:
 
 def instructions(profile: Dict[str, Any], tools: Sequence[Dict[str, Any]],
                  errors: Sequence[Tuple[str, str]]) -> str:
-    accounts = sorted({tool["binding"] for tool in tools})
+    accounts = sorted({tool["binding"] for tool in tools if tool.get("binding")})
     label = profile.get("label") or profile.get("id") or ""
     text = "这是 tailnet-panel 中枢的 profile「%s」。" % label
     if accounts:
@@ -600,6 +622,9 @@ def instructions(profile: Dict[str, Any], tools: Sequence[Dict[str, Any]],
     if len(accounts) > 1:
         text += ("多个账号时工具名带账号前缀，例如 gh-work__list_repos；"
                  "也可以传 account 参数指定账号。")
+    text += ("所有调用都会经过面板的审计：读取直接放行，写入会附一条提示，"
+             "删除、改权限、导出全量数据等会被挂起等待人工批准；"
+             "被挂起时返回里带审批编号，之后用 approval_status 取回结果。")
     if errors:
         text += ("以下账号暂时不可用，工具没有列出：%s。" %
                  "；".join("%s（%s）" % pair for pair in errors))
@@ -643,11 +668,24 @@ def call_tool(runtime: Any, entry: Dict[str, Any], profile: Dict[str, Any],
         raise RpcError(INVALID_PARAMS, "arguments 必须是对象")
 
     profile_id = profile["id"]
-    tools, errors = catalog(runtime.hub, profile)
+    tools, errors = catalog_with_builtins(runtime, profile)
+
+    # Answered by the hub itself, before any upstream is resolved: a parked call
+    # must stay reachable even when every account is offline.
+    if name == guard_mod.APPROVAL_TOOL_NAME:
+        store = getattr(runtime, "guard", None)
+        if store is None:
+            return _error_result("这个面板没有启用审计，没有审批记录。")
+        result = guard_mod.approval_result(store, args)
+        _audit(runtime, entry, client_ip, profile_id, name, "",
+               "error" if result.get("isError") else "ok", "", started)
+        return result
+
     tool = resolve(tools, name, args)
 
     if tool is None:
-        if not tools and errors:
+        upstream = [item for item in tools if item.get("binding")]
+        if not upstream and errors:
             message = "；".join("%s：%s" % pair for pair in errors)
             _audit(runtime, entry, client_ip, profile_id, name, "", "error", message, started)
             return _error_result("没有可用的上游工具。" + message)
@@ -678,21 +716,29 @@ def call_tool(runtime: Any, entry: Dict[str, Any], profile: Dict[str, Any],
 
     forwarded = {key: value for key, value in args.items()
                  if key not in ("account", "_account")}
-    try:
-        result = post_rpc(binding["url"], upstream_headers(binding),
-                          {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                           "params": {"name": tool["upstreamName"], "arguments": forwarded}})
-    except UpstreamError as exc:
-        _audit(runtime, entry, client_ip, profile_id, name, binding["id"],
-               "error", str(exc), started)
-        return _error_result("%s 调用失败：%s" % (tool["binding"], exc))
 
-    failed = bool(isinstance(result, dict) and result.get("isError"))
-    _audit(runtime, entry, client_ip, profile_id, name, binding["id"],
-           "error" if failed else "ok", "上游返回错误" if failed else "", started)
-    if isinstance(result, dict) and result.get("content") is not None:
-        return result
-    return {"content": [{"type": "text", "text": _dump(result)}], "isError": False}
+    def run() -> Dict[str, Any]:
+        try:
+            result = post_rpc(binding["url"], upstream_headers(binding),
+                              {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                               "params": {"name": tool["upstreamName"],
+                                          "arguments": forwarded}})
+        except UpstreamError as exc:
+            _audit(runtime, entry, client_ip, profile_id, name, binding["id"],
+                   "error", str(exc), started)
+            return _error_result("%s 调用失败：%s" % (tool["binding"], exc))
+
+        failed = bool(isinstance(result, dict) and result.get("isError"))
+        _audit(runtime, entry, client_ip, profile_id, name, binding["id"],
+               "error" if failed else "ok", "上游返回错误" if failed else "", started)
+        if isinstance(result, dict) and result.get("content") is not None:
+            return result
+        return {"content": [{"type": "text", "text": _dump(result)}], "isError": False}
+
+    return guard_mod.guarded(
+        runtime, name=tool["upstreamName"], exposed=tool["name"], args=forwarded,
+        annotations=annotations, profile=profile, binding=binding, entry=entry,
+        ip=client_ip, description=tool.get("description") or "", run=run)
 
 
 def _initialize(profile: Dict[str, Any], tools: Sequence[Dict[str, Any]],
@@ -723,7 +769,7 @@ def _handle_one(runtime: Any, entry: Dict[str, Any], profile: Dict[str, Any],
 
     if method == "initialize":
         started = time.time()
-        tools, errors = catalog(runtime.hub, profile)
+        tools, errors = catalog_with_builtins(runtime, profile)
         _audit(runtime, entry, client_ip, profile["id"], None, "",
                "ok", "", started, action="hub.connect")
         return {"jsonrpc": "2.0", "id": message_id,
@@ -732,8 +778,8 @@ def _handle_one(runtime: Any, entry: Dict[str, Any], profile: Dict[str, Any],
         return {"jsonrpc": "2.0", "id": message_id, "result": {}}
     if method == "tools/list":
         started = time.time()
-        tools, errors = catalog(runtime.hub, profile)
-        if not tools and errors:
+        tools, errors = catalog_with_builtins(runtime, profile)
+        if not any(tool.get("binding") for tool in tools) and errors:
             message_text = "；".join("%s：%s" % pair for pair in errors)
             _audit(runtime, entry, client_ip, profile["id"], None, "",
                    "error", message_text, started)
@@ -807,11 +853,17 @@ def view(runtime: Any) -> Dict[str, Any]:
                                 if name else ""),
             "path": "/mcp/p/%s" % profile["id"],
         })
+    guard_store = getattr(runtime, "guard", None)
+    guard = None
+    if guard_store is not None:
+        guard = {"enabled": guard_store.enabled, "mode": guard_store.mode,
+                 "pending": len(guard_store.pending())}
     return {
         "enabled": bool(runtime.settings.get("mcp", True)),
         "kinds": [dict(kind) for kind in KINDS],
         "bindings": store.bindings(),
         "profiles": profiles,
+        "guard": guard,
         "path": store.path,
         "tailnet": name,
         "serveCommand": ("tailscale serve --bg --https=443 http://127.0.0.1:%d" % port

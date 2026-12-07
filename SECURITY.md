@@ -25,6 +25,9 @@ token, so the interesting bug classes are:
 * Command injection through the IP, hostname, tag, device-id or ACL fields that
   are forwarded to the `tailscale` CLI or to the control-plane API.
 * Leaking data to a third-party origin (CSP bypass, unexpected outbound request).
+* Bypassing the audit: a tool call that reaches an upstream without being
+  classified, an approval that executes without a decision or twice, or a secret
+  (token, password, API key) reaching the audit model or the audit log.
 
 ## Explicit non-goals
 
@@ -43,5 +46,8 @@ token, so the interesting bug classes are:
 * `tailnet_panel/config.py` is the only module that writes secrets.
 * No shell is ever involved: `subprocess.run` is called with a list, and IP-like
   arguments are parsed with `ipaddress.ip_address` first.
-* The control-plane client is the only outbound code path and hard-codes
-  `https://api.tailscale.com/api/v2`.
+* Outbound code paths are few and named: the control-plane client
+  (`controlplane.py`, hard-coded to `https://api.tailscale.com/api/v2`), the hub's
+  upstream MCP calls (`hub.py`, to the URLs you configure), the release check
+  (`update.py`), and — only when you configure a model — the audit judge
+  (`guard.py`). All of them go through `urllib` and none runs a shell.

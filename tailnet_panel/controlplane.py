@@ -203,13 +203,14 @@ class ControlPlane:
                 "lastSeen": item.get("lastSeen") or "",
                 "created": item.get("created") or "",
                 "clientVersion": item.get("clientVersion") or "",
-                "advertisedRoutes": item.get("advertisedRoutes") or [],
-                "enabledRoutes": item.get("enabledRoutes") or [],
-                "isExitNode": bool(item.get("isExitNode")),
                 "user": item.get("user") or "",
                 "blocksIncoming": bool(item.get("blocksIncomingConnections")),
                 "updateAvailable": bool(item.get("updateAvailable")),
                 "connectedToControl": bool(item.get("connectedToControl", True)),
+                # Deliberately not read from this payload: the list endpoint no
+                # longer reports route state, and guessing it from a stale field
+                # would put an "exit node" badge on the wrong device. Ask the
+                # device when it matters (``with_routes``).
                 "advertisedRoutes": [],
                 "enabledRoutes": [],
                 "isExitNode": False,

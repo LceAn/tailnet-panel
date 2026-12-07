@@ -167,7 +167,6 @@ def _make_view(parent: Any, base_url: str) -> Any:
     Kept separate (and importing Qt only here) so ``same_origin`` and the rest of
     this module stay importable on a machine without PySide6.
     """
-    from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
     from PySide6.QtWebEngineCore import QWebEnginePage
     from PySide6.QtWebEngineWidgets import QWebEngineView

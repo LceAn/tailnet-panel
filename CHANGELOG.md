@@ -4,6 +4,75 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] — 2026-12-07
+
+The hub made one machine hold every credential and hand them to any connected
+agent. That is the point, and it is also the failure mode: an agent that
+misreads one sentence can call `delete_repository` with `force: true`, and
+permissions do not help because the token is *supposed* to be allowed to delete.
+This release puts a screen in front of every call — rules first, a model second,
+a human when it matters — because a 7×24 hub has to be able to say no on its own.
+
+### Added
+
+* **审计 page** (安全 group, with a live badge for pending calls). Every
+  `tools/call` on both `/mcp` and `/mcp/p/<profile>` is classified before it
+  reaches the upstream:
+  * `allow` — reads and queries, pass through;
+  * `notice` — writes; executed, with one line added to the result saying what
+    the audit saw;
+  * `review` — deleting, permission changes, ACL rewrites, exports; parked and
+    waiting for a human;
+  * `deny` — deleting an organisation/workspace, bulk credential export; refused
+    outright, no approval offered.
+* **Rules that work offline** — a small table over the tool name (`*delete*`,
+  `*secret*`, `*set_acl*`, `*transfer*` …) plus argument heuristics that separate
+  "delete a repo" from "delete every repo": `force`/`permanent`/`recursive`,
+  wildcard targets, twenty-item batches, `limit: 5000` reads. Every verdict names
+  the rule that produced it, so a false positive is a rule to edit, not a mystery.
+* **An optional model as a second opinion** — any OpenAI-compatible endpoint
+  (OpenAI, DeepSeek, local Ollama), URL + model + key, `writes` or `all` scope,
+  timeout, and a "model broken → use rules / park the call" switch. It sees a
+  redacted copy of the arguments, and its prompt says the tool name and
+  description are untrusted data — a hostile MCP server can put instructions in
+  a tool description. By default it can only *raise* the level; lowering
+  `review` to `notice` is a checkbox that is off.
+* **A real approval queue** — approving runs the call once, in the background,
+  and stores its result; `approval_status` (a tool both endpoints now advertise)
+  fetches it, or lists what is still waiting. `waitSeconds` can hold the MCP
+  request open instead, for clients that would rather block than poll. Requests
+  expire after 30 minutes; nothing is written to disk, because a restart also
+  loses the caller.
+* **Shadow mode** — record what *would* have been refused and let everything
+  through. The way to find out whether the rules fit before they start refusing
+  work.
+* **Three custom lists** — always deny, always ask, always allow (glob per line).
+  The allow list can clear a `review`, but not the two built-in `deny` rules:
+  "delete the organisation" and "export the credentials" stay refused.
+* **`guard.*` in the audit log** — review, deny, approve, reject, shadow,
+  settings changes and model tests, with level, rule, and the model's verdict.
+  The 日志 page has a 审计 filter and a separate source pill.
+
+### Changed
+
+* `delete_device` and `set_acl` from the panel's own MCP now park for approval by
+  default; renaming a device still goes straight through with a notice.
+* `tools/list` includes `approval_status`, so a client that received an approval
+  id can always come back for the result even when the upstream is offline.
+* `guard.json` (next to `config.json`, written atomically with `0600`) holds the
+  rule set and the model key. The key is never returned by the API — only "set"
+  and the last four characters.
+
+### Notes
+
+* Approvals live in memory only: a restart forgets them. That is honest — the
+  caller is gone too — but it is also why `paneld` (a 7×24 host for the hub)
+  moved to 1.9.0: a service wrapper without this screen would just be a nicer
+  way to delete a repository at 3am.
+* The model is a convenience, not a dependency. With no key and no internet the
+  rule table still decides everything; the panel never needs to phone home for
+  the guard to work.
+
 ## [1.7.0] — 2026-12-07
 
 The panel stops being only a panel. It can now front other MCP servers, so one

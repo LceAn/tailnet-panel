@@ -39,10 +39,11 @@ result is a page you keep open, not an app you launch.
 
 ## What you get
 
-Ten views, four groups. The sidebar is no longer one flat column: 概览 sits on
+Eleven views, five groups. The sidebar is no longer one flat column: 概览 sits on
 its own, then **tailnet** (devices, network, policy, account), **接入 / access**
-(MCP, log) and **本机 / this machine** (this machine, panel settings, about).
-Grouping is only classification — 访问策略 still disappears without a token.
+(MCP), **安全 / safety** (audit, log) and **本机 / this machine** (this machine,
+panel settings, about). Grouping is only classification — 访问策略 still
+disappears without a token.
 
 | View | Needs an API token? | What it does |
 | --- | --- | --- |
@@ -53,7 +54,8 @@ Grouping is only classification — 访问策略 still disappears without a toke
 | **账户 / Account** | yes | Members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks. The API token itself is configured in **面板设置** — it is panel configuration, not tailnet content |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
 | **MCP** | no | Two directions: the **hub** (front other MCP servers, keep their credentials on this machine, group them into profiles, split them by account) and the panel's own MCP server (mint scoped tokens, copy a client config) — the Tailscale API key never leaves this machine |
-| **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter, search, clear; persisted to `operations.log` |
+| **审计 / Audit** | no | The verdict for every MCP call: rules (offline), an optional audit model (OpenAI-compatible), and a **queue of calls waiting for you** (approve to execute, the id fetches the result). Four levels: allow / notice / review / deny, plus shadow mode and three custom glob lists |
+| **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter (including **audit**), search, clear; persisted to `operations.log` |
 | **面板设置 / Panel settings** | no | **Account** (token state, rotate, a row-per-account list), **Web access switch**, bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
 | **关于 / About** | no | Version and install shape, Python and platform, uptime, where `config.json` / `panel.json` live, the Tailscale client it found, a copyable diagnostic block; the update check (release notes, assets with sizes, 忽略 this version) and project links |
 
@@ -303,6 +305,7 @@ devices. So:
 | LAN access key | Binding `0.0.0.0` generates a key: non-loopback clients without the cookie/header get a 401, and the login page itself is served under `default-src 'none'` |
 | Panel settings | Writing them needs `X-Panel` + a same-origin `Origin`, but is **exempt from read-only mode** — otherwise turning read-only on would be a one-way door |
 | MCP tokens | Not the panel key: `Bearer tnpmcp_…`, stored as SHA-256 only, scoped per capability, revocable one by one, mintable only from this machine; every write tool is refused while the panel is read-only |
+| Automatic audit | Every call on both MCP endpoints is classified before it executes: org deletion and credential exports are refused, deletes / permission changes / ACL rewrites are parked for a human. Rules and model settings are writable only from this machine |
 | Audit trail | Writes, logins and MCP calls are persisted; failures and refused calls are recorded the same way |
 
 Threat model, in one line: a malicious web page in your browser, or another
@@ -425,6 +428,54 @@ The choices worth knowing about:
   tools, and a panel token cannot open a profile; the error says which door the
   token belongs to.
 
+## Audit: rules, a model, a human
+
+The hub gives an agent permission to delete a repository — that is why it exists,
+and it is also the failure mode. The audit covers the narrow band of "allowed,
+but not this time": every `tools/call` on either MCP endpoint is classified
+before it reaches the upstream.
+
+| Level | When | What happens |
+| --- | --- | --- |
+| allow | reads | executes |
+| notice | reversible writes | executes, with one audit line added to the result |
+| review | deletes, permission changes, ACL rewrites, full exports | **not executed**; queued for a human |
+| deny | deleting an org/workspace, bulk credential export | refused, no approval offered |
+
+Three layers, each used only when the one before it cannot decide:
+
+1. **Rules** (offline, always available): tool name plus arguments. `*delete*`,
+   `*secret*`, `*set_acl*`; `force: true`, wildcard targets, twenty-item batches,
+   `limit: 5000` reads. Every verdict names the rule, so a false positive is one
+   line to edit.
+2. **A model** (optional): any OpenAI-compatible endpoint, writes only by default.
+   Tokens and passwords in the arguments are masked; the prompt says the tool
+   name and description are untrusted data; **it can only add caution** — it
+   cannot clear a delete. If it breaks, the rules still decide (or everything
+   becomes `review`, your choice).
+3. **A human**: whatever is still `review` waits in the queue. The call does
+   *not* hold the connection open by default — the agent gets an id immediately,
+   and when you approve, the call runs once in the background; the agent fetches
+   the result with `approval_status`, a tool both endpoints advertise. Set
+   `waitSeconds` to 20 to wait inline instead.
+
+Practical notes:
+
+- **Start in shadow mode.** Everything is recorded as "would have been blocked",
+  nothing is stopped. Switch to enforce after a couple of days.
+- **Three custom lists** — always deny / always ask / always allow, one glob per
+  line. The allow list clears false positives but cannot bypass the two built-in
+  `deny` rules.
+- **Rules are local-only.** A LAN session with the access key cannot turn the
+  audit off and then approve its own deletion.
+- **The queue is memory-only.** A restart forgets it — the caller is long gone,
+  and pretending otherwise would be worse.
+- **The panel's own tools are screened too.** `delete_device` and `set_acl` park
+  by default, exactly like `delete_repo`.
+
+The reasoning behind the order, the async default and the model's boundaries is
+in [`docs/guard.md`](docs/guard.md).
+
 ## Logging
 
 The 日志 page records **writes, logins and MCP calls** — browsing writes nothing:
@@ -495,7 +546,10 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `POST` | `/api/hub/binding` · `/api/hub/profile` | create or update an account or a profile (local clients only) |
 | `DELETE` | `/api/hub/binding?id=` · `/api/hub/profile?id=` | delete; removing an account prunes profiles that referenced it and names them in the response |
 | `POST` | `/api/hub/test?id=` | one real `tools/list` against the upstream; returns the tool count and the round-trip time |
-| `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`error`; DELETE clears it |
+| `GET`/`POST` | `/api/guard` | audit state (rules, model, pending queue, recent verdicts) · save config (local clients only) |
+| `POST` | `/api/guard/approve` · `/api/guard/deny` | approve (runs the call once in the background) or refuse; body `{"id": "ap_…"}` |
+| `POST` | `/api/guard/test` | one sample call through the audit model; returns action / risk / duration |
+| `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`guard`/`error`; DELETE clears it |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
 

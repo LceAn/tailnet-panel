@@ -23,6 +23,7 @@ const FILTERS = [
   { id: "", label: "全部" },
   { id: "panel", label: "面板" },
   { id: "mcp", label: "MCP" },
+  { id: "guard", label: "审计" },
   { id: "error", label: "失败" },
 ];
 
@@ -50,6 +51,14 @@ const LABELS = {
   "tailnet.settings": "改 tailnet 设置",
   "mcp.token.create": "创建 MCP 令牌",
   "mcp.token.revoke": "撤销 MCP 令牌",
+  "guard.shadow": "影子审计（只记录）",
+  "guard.review": "审计挂起，等待人工",
+  "guard.deny": "审计拒绝",
+  "guard.approve": "人工批准",
+  "guard.reject": "人工拒绝",
+  "guard.settings": "修改审计设置",
+  "guard.model.test": "测试审计模型",
+  "guard.error": "审计引擎异常",
   "log.clear": "清空日志",
   "auth.login": "面板登录",
   "auth.mcp": "MCP 认证失败",
@@ -142,13 +151,16 @@ function table(entries) {
 
 function row(entry) {
   const isMcp = entry.source === "mcp";
+  const isGuard = String(entry.action || "").startsWith("guard.");
   const failed = entry.result && entry.result !== "ok";
   const detail = entry.detail ? JSON.stringify(entry.detail) : "";
   return `<tr title="${esc(detail)}">
     <td class="small mono muted">${esc(clock(entry.ts))}</td>
-    <td>${isMcp
-      ? `<span class="pill acc">MCP</span>`
-      : `<span class="pill outline">面板</span>`}</td>
+    <td>${isGuard
+      ? `<span class="pill warn">审计</span>`
+      : isMcp
+        ? `<span class="pill acc">MCP</span>`
+        : `<span class="pill outline">面板</span>`}</td>
     <td>
       <div class="small">${esc(label(entry.action))}</div>
       <div class="mono small muted-2" style="font-size:10px">${esc(entry.action)}${entry.actor && entry.actor !== "panel" ? " · " + esc(entry.actor) : ""}</div>

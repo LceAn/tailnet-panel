@@ -13,11 +13,12 @@ import * as account from "./views/account.js";
 import * as local from "./views/local.js";
 import * as settings from "./views/settings.js";
 import * as mcpView from "./views/mcp.js";
+import * as guardView from "./views/guard.js";
 import * as logs from "./views/logs.js";
 import * as about from "./views/about.js";
 
 const VIEWS = { overview, devices, network, policy, account, local, settings,
-  mcp: mcpView, logs, about };
+  mcp: mcpView, guard: guardView, logs, about };
 
 /* Ten pages in one flat list read as a pile. They are four kinds of thing:
    what the tailnet looks like, how other software gets in, and how this
@@ -35,6 +36,9 @@ const NAV_GROUPS = [
   ] },
   { id: "access", label: "接入", items: [
     { id: "mcp", label: "MCP", icon: "code" },
+  ] },
+  { id: "safety", label: "安全", items: [
+    { id: "guard", label: "审计", icon: "eye", badge: "pending" },
     { id: "logs", label: "日志", icon: "wrap" },
   ] },
   { id: "machine", label: "本机", items: [
@@ -109,8 +113,12 @@ function paintNav() {
   const deviceCount = devices.deviceRows().length;
   const visible = (item) => !item.needToken || hasToken();
   const button = (item) => {
-    const badge = item.badge === "devices" && deviceCount
-      ? `<span class="cnt">${deviceCount}</span>` : "";
+    let badge = "";
+    if (item.badge === "devices" && deviceCount) {
+      badge = `<span class="cnt">${deviceCount}</span>`;
+    } else if (item.badge === "pending" && S.guardPending) {
+      badge = `<span class="cnt alert">${S.guardPending}</span>`;
+    }
     return `<button class="nav-item" data-nav="${item.id}"
       ${S.view === item.id ? 'aria-current="page"' : ""}>
       ${icon(item.icon, 15)}<span>${esc(item.label)}</span>${badge}
@@ -187,6 +195,7 @@ const COMMANDS = [
   { id: "account", label: "跳到账户", icon: "users", run: () => go("account") },
   { id: "local", label: "跳到本机设置", icon: "laptop", run: () => go("local") },
   { id: "mcp", label: "MCP 服务与令牌", icon: "code", run: () => go("mcp") },
+  { id: "guard", label: "审计与待审批", icon: "eye", run: () => go("guard") },
   { id: "logs", label: "查看操作日志", icon: "wrap", run: () => go("logs") },
   { id: "settings", label: "跳到面板设置", icon: "gear", run: () => go("settings") },
   { id: "about", label: "关于与版本", icon: "info", run: () => go("about") },
@@ -405,8 +414,22 @@ async function boot() {
   }
   applyTheme();
   paintNav();
+  // A pending approval is time-sensitive: the badge has to exist even if the
+  // 审计 page was never opened. Failure is silent — the page itself will say why.
+  syncGuard(true);
   // Fire and forget: the panel must render whether or not GitHub answers.
   syncUpdate();
+}
+
+/* --------------------------------------------------------------- guard badge */
+async function syncGuard(quiet = false) {
+  try {
+    const view = await get("/api/guard");
+    S.guardPending = (view.pending || []).length;
+    paintNav();
+  } catch (err) {
+    if (!quiet) throw err;
+  }
 }
 
 function bindGlobal() {
@@ -458,6 +481,12 @@ function bindGlobal() {
   on("go", (detail) => go(detail.view, { filter: detail.filter || null }));
   // 关于 page can un-skip a version; the shell re-reads it and repaints.
   on("update", () => syncUpdate());
+  // The queue can grow while nobody is on the 审计 page; a badge is cheaper
+  // than a notification and does not interrupt whatever is on screen.
+  setInterval(() => {
+    if (document.hidden) return;
+    if (S.view !== "guard") syncGuard(true);
+  }, 15000);
 }
 
 bindGlobal();

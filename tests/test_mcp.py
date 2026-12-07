@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 from tailnet_panel import mcp
-from tailnet_panel.audit import AuditLog
 from tailnet_panel.demo import DemoControlPlane, DemoTailscale
 from tailnet_panel.errors import PanelError
 from tailnet_panel.server import Runtime

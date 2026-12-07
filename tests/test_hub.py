@@ -271,8 +271,10 @@ class ProfileEndpointTests(HttpCase):
         token = self.make_token()
         status, body = self.rpc(token, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         self.assertEqual(status, 200, body)
+        # approval_status is answered by the hub itself, not by the account, so
+        # it is listed after the upstream's own tools.
         self.assertEqual([tool["name"] for tool in body["result"]["tools"]],
-                         ["list_repos", "create_issue"])
+                         ["list_repos", "create_issue", "approval_status"])
         listing = self.fake.last("tools/list")
         self.assertEqual(listing["headers"]["Authorization"], "Bearer ghp_work")
 
