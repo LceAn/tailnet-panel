@@ -213,6 +213,13 @@ def _child_env() -> Dict[str, str]:
     env[ENV_DAEMON] = "1"
     # Keep the child out of any console that happens to own the parent.
     env.pop("PYTHONSTARTUP", None)
+    # A frozen parent hands its extraction directory down through these. The child
+    # then reuses _MEIPASS instead of unpacking its own copy — and when the parent
+    # exits, the bootloader deletes that directory underneath a running server:
+    # every module is already in memory, but every file on disk is gone, so the
+    # panel serves 404 for its own front end. Let the child extract its own.
+    for key in [name for name in env if name.startswith("_PYI") or name == "_MEIPASS2"]:
+        env.pop(key, None)
     root = _source_root()
     if root:
         existing = env.get("PYTHONPATH")

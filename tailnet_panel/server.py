@@ -44,7 +44,30 @@ from .errors import PanelError, ReadOnlyError
 
 LOG = logging.getLogger("tailnet_panel")
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
+def _web_dir() -> Path:
+    """Where the front end lives, in a checkout and inside a frozen bundle.
+
+    ``__file__`` is not trustworthy in a one-file build: it can point at the
+    archive's virtual path, at the machine the bundle was built on, or at a
+    directory that exists but is empty. The symptom is a page that answers 404
+    "index.html 缺失" while the assets sit right there in the bundle. So: try the
+    usual place, then PyInstaller's unpack directory, and accept only a directory
+    that actually contains the page.
+    """
+    here = Path(__file__).resolve().parent / "web"
+    candidates = [here]
+    unpacked = getattr(sys, "_MEIPASS", None)
+    if unpacked:
+        base = Path(unpacked)
+        candidates.append(base / "tailnet_panel" / "web")
+        candidates.extend(sorted(base.glob("**/web"))[:4])
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return here
+
+
+WEB_DIR = _web_dir()
 MAX_BODY = 2 * 1024 * 1024  # ACL policies are big, but not that big.
 
 CONTENT_TYPES = {
@@ -243,6 +266,10 @@ class Runtime:
             "version": __version__,
             "demo": self.demo,
             "readonly": self.readonly,
+            # Diagnostics for the one thing that has silently broken a release:
+            # a frozen build that cannot find its own front end.
+            "web": {"dir": str(WEB_DIR), "assets": len(self.assets),
+                    "sample": sorted(self.assets)[:3]},
             "config": {"path": self.config_file,
                        "configured": bool(self.cp.configured())},
             "panel": {

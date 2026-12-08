@@ -134,6 +134,17 @@ class DaemonCase(unittest.TestCase):
         self.assertIn("--port 8724", script)
 
     # ------------------------------------------------------------------ misc
+    def test_a_frozen_parent_does_not_lend_its_extraction_dir(self):
+        # Inheriting _MEIPASS2 makes the child reuse the parent's unpacked tree;
+        # when the parent exits that tree is deleted under a running server.
+        with mock.patch.dict(os.environ, {"_MEIPASS2": "x", "_PYI_ARCHIVE_FILE": "y",
+                                          "PATH": "keep"}, clear=False):
+            env = paneld._child_env()
+        self.assertNotIn("_MEIPASS2", env)
+        self.assertNotIn("_PYI_ARCHIVE_FILE", env)
+        self.assertEqual(env["PATH"], "keep")
+        self.assertEqual(env[paneld.ENV_DAEMON], "1")
+
     def test_tail_log_reads_the_file(self):
         paneld.log_path().parent.mkdir(parents=True, exist_ok=True)
         paneld.log_path().write_text("one\ntwo\nthree\n", encoding="utf-8")

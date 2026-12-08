@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.2] — 2026-12-08
+
+The one-file build shipped without a working front end: `/api/health` answered,
+every page answered 404 `index.html 缺失`. Two separate causes stacked up.
+
+### Fixed
+
+* **The daemon child inherited its parent's extraction directory.** A frozen
+  parent passes `_MEIPASS2` down, and PyInstaller's child reuses it instead of
+  unpacking its own copy. When `daemon start` exits, the bootloader deletes that
+  directory — under a still-running server. Modules were already in memory, so
+  the process looked healthy while every file on disk was gone. The child now
+  gets a clean environment and extracts its own copy.
+* **`_web_dir()` no longer trusts `__file__`.** In a frozen build it tries the
+  package directory, then the unpack directory, then any `web/` inside it, and
+  only accepts a directory that actually contains `index.html`.
+* `/api/health` now reports `web.dir` and `web.assets`, because this class of
+  failure is invisible until someone opens a page.
+
+### Notes
+
+* Tests cover both: the child environment, and a simulated bundle whose
+  `__file__` points at nothing.
+
 ## [1.10.1] — 2026-12-08
 
 A window that says "connection refused" is worse than no window: it looks like the

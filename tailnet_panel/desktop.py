@@ -283,19 +283,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         code = open_window(service.shell_url(), args)
-        if code is None:
-            # The window belongs to a browser that was already running with our
-            # profile: our Popen exited at once because Edge handed the URL to
-            # the existing process. Shutting the server down here would leave a
-            # perfectly good window showing "connection refused" — so keep
-            # serving until the operator closes the panel for real.
-            print("窗口交给了已有的浏览器进程，面板继续在 %s 提供服务" % url,
-                  file=sys.stderr)
-            try:
-                service.wait()
-            except KeyboardInterrupt:
-                pass
-            code = 0
     finally:
         service.stop()
         if daemon_mode:
@@ -345,27 +332,33 @@ def app_window(url: str, args: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             return 0
 
-    command = window_command(browser, url)
-    started_at = time.time()
-    try:
-        process = subprocess.Popen(command, close_fds=True)
-    except OSError as exc:
-        print("无法启动窗口（%s），改用默认浏览器：%s" % (exc, url), file=sys.stderr)
-        webbrowser.open(url)
-        return 0
+    # A window that flashes and exits is ambiguous: either Edge handed the URL to
+    # an instance that already owns this profile (fine — keep serving), or the
+    # launch failed (not fine — nobody can see the panel). Try once more, and if it
+    # still will not stay up, fall back to the default browser so there is at
+    # least a page to look at.
+    for attempt in (1, 2):
+        command = window_command(browser, url)
+        started_at = time.time()
+        try:
+            process = subprocess.Popen(command, close_fds=True)
+        except OSError as exc:
+            print("无法启动窗口（%s），改用默认浏览器：%s" % (exc, url), file=sys.stderr)
+            webbrowser.open(url)
+            return 0
+        try:
+            code = process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+            return 0
+        if time.time() - started_at >= 2.0:
+            return code
+        if attempt == 1:
+            time.sleep(1.5)
 
-    # The dedicated profile is supposed to mean one window == one process, but a
-    # second copy of the app reuses the same profile: Edge then hands the URL to
-    # the instance already running and exits immediately. Treat that instant exit
-    # as "delegated", not as "the user closed the window".
-    try:
-        code = process.wait()
-    except KeyboardInterrupt:
-        process.terminate()
-        return 0
-    if time.time() - started_at < 2.0:
-        return None
-    return code
+    print("窗口交给已有浏览器进程；如果没看到窗口，地址是 %s" % url, file=sys.stderr)
+    webbrowser.open(url)
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover - entry point

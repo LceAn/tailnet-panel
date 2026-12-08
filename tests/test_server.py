@@ -9,9 +9,32 @@ import json
 import re
 import threading
 import unittest
+from unittest import mock
 
+from tailnet_panel import server as server_mod
 from tailnet_panel.demo import DemoControlPlane, DemoTailscale
 from tailnet_panel.server import Runtime, create_server, valid_ip
+
+
+class WebDirTests(unittest.TestCase):
+    """A one-file build must still find its front end."""
+
+    def test_it_prefers_the_package_directory(self):
+        self.assertEqual(server_mod.WEB_DIR.name, "web")
+        self.assertTrue((server_mod.WEB_DIR / "index.html").is_file())
+
+    def test_it_falls_back_to_the_unpacked_bundle(self):
+        import sys as _sys
+        import tempfile
+        from pathlib import Path as _Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            web = _Path(tmp) / "tailnet_panel" / "web"
+            web.mkdir(parents=True)
+            (web / "index.html").write_text("<html></html>", encoding="utf-8")
+            with mock.patch.object(server_mod, "__file__", str(_Path(tmp) / "nowhere" / "server.py")), \
+                    mock.patch.object(_sys, "_MEIPASS", tmp, create=True):
+                self.assertEqual(server_mod._web_dir(), web)
 
 
 class ServerCase(unittest.TestCase):
