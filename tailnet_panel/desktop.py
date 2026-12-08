@@ -184,13 +184,22 @@ def pick_port(flag_port: int, asked: bool) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     _redirect_output_when_frozen()
+    tokens = list(argv) if argv is not None else sys.argv[1:]
+
+    # The frozen build lands here, not in cli.main, so the daemon subcommand has
+    # to be routed in both entry points — otherwise `Tailnet Panel.exe daemon
+    # status` answers "unrecognized arguments" and the feature looks CLI-only.
+    if tokens[:1] == ["daemon"]:
+        from . import paneld
+
+        return paneld.main(tokens[1:])
+
     saved = appconfig.load_settings()
     parser = build_parser(saved)
     args = parser.parse_args(argv)
     args.open_browser = False  # the window is the browser
     cli.configure_logging(args.verbose)
 
-    tokens = list(argv) if argv is not None else sys.argv[1:]
     asked_port = (any(tok in ("-p", "--port") or tok.startswith("--port=") for tok in tokens)
                   or bool(os.environ.get(cli.ENV_PORT)))
     args.port = pick_port(args.port, asked_port)
@@ -232,6 +241,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     url = service.url()
 
+    # A window-mode process that was spawned by paneld still has to publish its
+    # pid: the frozen build's headless mode goes through here, and without this
+    # the pid file would only ever be written by the source-tree entry point.
+    from . import paneld
+    daemon_mode = bool(os.environ.get(paneld.ENV_DAEMON))
+    if daemon_mode:
+        try:
+            from datetime import datetime, timezone
+
+            paneld.write_state({
+                "pid": os.getpid(), "port": service.runtime.running_port,
+                "host": args.host,
+                "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "version": __version__, "command": tokens,
+            })
+        except OSError as exc:
+            print("could not write the pid file: %s" % exc, file=sys.stderr)
+
     print("Tailnet Panel %s — %s%s" % (
         __version__, url,
         "（Web 访问已关闭，只在这个窗口里可用）" if service.runtime.web_gated else ""),
@@ -250,12 +277,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
         finally:
             service.stop()
+            if daemon_mode:
+                paneld.clear_state()
         return 0
 
     try:
         code = open_window(service.shell_url(), args)
     finally:
         service.stop()
+        if daemon_mode:
+            paneld.clear_state()
     return code
 
 

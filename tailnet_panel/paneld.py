@@ -157,6 +157,12 @@ def status() -> Dict[str, Any]:
             uptime = max(0, int((datetime.now(timezone.utc) - began).total_seconds()))
         except ValueError:
             uptime = 0
+    stale = bool(pid and not running)
+    if stale:
+        # A read that writes. The alternative is a pid file that points at a
+        # reused pid forever, and "stale" shown on every page load. Clearing here
+        # makes the next status honest by construction.
+        clear_state()
     return {
         "running": running,
         "pid": pid if running else 0,
@@ -166,7 +172,7 @@ def status() -> Dict[str, Any]:
         "started": started if running else "",
         "uptimeSeconds": uptime,
         "version": health.get("version") or "",
-        "stale": bool(pid and not running),
+        "stale": stale,
         "logPath": str(log_path()),
         "autostart": autostart_state(),
         "platform": sys.platform,

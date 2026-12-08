@@ -81,6 +81,9 @@ class DaemonCase(unittest.TestCase):
         self.assertTrue(data["stale"])
         self.assertFalse(data["running"])
         self.assertEqual(data["pid"], 0)
+        # The stale entry is cleaned up as it is reported, so the next read is
+        # honest instead of repeating the same warning forever.
+        self.assertEqual(paneld.read_state(), {})
 
     def test_our_own_pid_is_alive(self):
         self.assertTrue(paneld.pid_alive(os.getpid()))
