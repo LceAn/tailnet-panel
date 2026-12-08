@@ -41,7 +41,8 @@ MAX_MEMORY = 2000
 
 #: Actions that count as "the panel changed something", for the UI filter.
 WRITE_PREFIXES = ("panel.", "device.", "acl.", "dns.", "key.", "account.",
-                  "local.", "tailnet.", "mcp.token", "log.", "hub.", "guard.")
+                  "local.", "tailnet.", "mcp.token", "log.", "hub.", "guard.",
+                  "daemon.")
 
 
 def default_path() -> Path:

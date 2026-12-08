@@ -191,13 +191,17 @@ Cloudflare 同理：官方 MCP 用你的 CF API token 的权限，所以**按 Pr
 用户明确要求中枢常驻。三件事：
 
 **（1）核与壳分开。** `paneld` 是无界面的：上游、binding、profile、MCP、审计、令牌。
-窗口是它的一个客户端。窗口关掉，`paneld` 还在。安装成服务：
+窗口是它的一个客户端。窗口关掉，`paneld` 还在。自启按**用户**装，不装系统服务：
 
-| 平台 | 方式 |
-| --- | --- |
-| Windows | 服务（`sc create` 或 NSSM 风格），开机自启，崩溃重启 |
-| macOS | launchd `KeepAlive` |
-| Linux | systemd unit，`Restart=always` |
+| 平台 | 方式 | 为什么不是"服务" |
+| --- | --- | --- |
+| Windows | 启动文件夹里一个 `.cmd` | 服务以 `SYSTEM` 跑，读的是另一份 `%APPDATA%`，找不到你的凭据 |
+| macOS | launchd agent（`KeepAlive`） | 同在 `~/Library/LaunchAgents`，不需要 root |
+| Linux | `systemd --user`（`Restart=always`） | 用户单元，不开系统级 |
+
+一开始写的是「`sc create` / systemd unit」，实现时改了：系统服务跑在另一个账户下，
+DPAPI 加密的凭据和 `panel.json` 都读不到，装上去只会起一个空面板。要求管理员换来的
+不是可靠性，是「启动成功但什么都没接上」这种更难查的故障。
 
 **（2）暴露用 `tailscale serve`，不要开端口。** 它给 tailnet 内一个真 HTTPS 证书：
 
@@ -260,8 +264,8 @@ Cloudflare（Code Mode）都在解决的问题，我们迟早会遇到。
 | --- | --- | --- |
 | ~~**1.7.0**~~ ✅ 已发布 | **改成了：binding / profile / token 三张表 + `/mcp/p/<profile>`**；GitHub 多账号；两次收窄 | 先证明「一个上游、两个账号、两台设备」真的能跑通，再谈常驻 |
 | ~~**1.8.0**~~ ✅ 已发布 | **改成了：自动审计（规则 / 模型 / 人工审批）**，见 [`guard.md`](guard.md) | 常驻之前必须先能自己说「不」；没有审计的 7×24 中枢，只是凌晨三点删库的一个更好姿势 |
-| **1.9.0** | `paneld` 守护进程 + 服务安装；窗口改成它的客户端；`tailscale serve` 一键暴露 | 有了可代理的上游、也有了能拒绝的闸门，常驻才开始有意义 |
-| **1.10.0** | 上游 OAuth（GitHub OAuth、Cloudflare）+ refresh；1Password 作为凭据引用源 | OAuth 让「不用手工开 key」更彻底，但可以先跑 PAT |
+| ~~**1.9.0**~~ ✅ 已发布 | **`paneld` 守护进程**（`daemon start/stop/status/install/logs`）+ 按用户的开机自启 + 「常驻运行」卡片；`tailscale serve` 一键按钮推到 1.10.0 | 有了可代理的上游、也有了能拒绝的闸门，常驻才开始有意义 |
+| **1.10.0** | 上游 OAuth（GitHub OAuth、Cloudflare）+ refresh；1Password 作为凭据引用源；`tailscale serve` 一键暴露 | OAuth 让「不用手工开 key」更彻底，但可以先跑 PAT |
 | **1.11.0** | `hub_search_tools`；stdio 上游容器隔离（借 Docker MCP Gateway 的做法） | 工具多了才需要，早做是浪费 |
 
 原计划把 `paneld` 放在 1.7.0，实际实现时调换了顺序：没有上游可代理的时候，
@@ -274,4 +278,8 @@ Cloudflare（Code Mode）都在解决的问题，我们迟早会遇到。
 
 1.8.0 的验收（已达成）：`delete_repo` 命中 `review` 后不触达上游，面板出现待审批；
 批准后只执行一次，调用方用 `approval_status` 拿到原结果；`delete_organization` 直接
-`deny`；影子模式下同样的调用放行但留 `guard.shadow`。1.9.0 的验收才是「关掉窗口，MCP 还在」。
+`deny`；影子模式下同样的调用放行但留 `guard.shadow`。
+
+1.9.0 的验收（已达成）：`daemon start` 之后关掉窗口（乃至关掉终端），`/api/health` 与
+`/mcp/p/<profile>` 仍然应答；`daemon stop` 之后 pid 文件消失、端口不再监听；
+`daemon install` 只往当前用户的启动项里写一个文件，不弹 UAC。

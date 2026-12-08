@@ -4,6 +4,60 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] — 2026-12-08
+
+The hub could already be reached at 3am — as long as a window was open. That is
+not a hub, it is a dashboard with a party trick: closing the window took the MCP
+endpoint, the tokens and the audit queue down with it. This release separates the
+core from the shell. `paneld` is the server; the window becomes a client that
+happens to run on the same machine.
+
+### Added
+
+* **`paneld`, a headless hub.** `tailnet-panel daemon start` spawns a detached
+  copy of this program with no window, writes a pid file, and only reports
+  success once `/api/health` actually answers — "started" that has not bound a
+  socket is not started. `stop`, `restart`, `status` and `logs` round it out;
+  `status --json` is for scripts.
+* **A pid file that can be trusted.** Windows reuses pids, so a pid alone proves
+  nothing. Liveness is checked first, then the port is asked for its identity,
+  and only a real health answer counts. A pid file pointing at nothing is
+  reported as `stale` and cleaned up instead of pretending to be running.
+* **Autostart, per user, no administrator.** Windows gets a `.cmd` in the user's
+  Startup folder; macOS a launchd agent with `KeepAlive`; Linux a systemd *user*
+  unit with `Restart=always`. Deliberately not a Windows service: a service runs
+  as SYSTEM, reads a different `%APPDATA%`, and would find none of the hub's
+  credentials. Every path is a file the user owns and can delete.
+* **A log file, and a way to read it.** A daemon has no console, so tracebacks go
+  to `paneld.log` (rotated at 2 MB) and the MCP page shows the tail in a modal.
+* **「常驻运行」card on the MCP page.** It answers the only question that matters
+  here — *will the hub still be up when I close this window* — with three states:
+  `常驻中` (this page is served by paneld), `随窗口` (the server lives inside the
+  window), and the autostart switch. The distinction is invisible from the
+  outside and is exactly how agents end up calling a dead endpoint.
+* `GET /api/daemon`, `GET /api/daemon/log`, `POST /api/daemon`
+  (`install` / `uninstall`) — local-only, like every other credential write.
+
+### Changed
+
+* `tailnet-panel daemon …` is a subcommand with its own parser; the flag-only
+  parser made `--port` ambiguous between "the server I am starting" and "the
+  daemon I am inspecting".
+* Autostart writes a launcher script rather than a command line full of quotes,
+  and that script carries `PYTHONPATH` when running from a source checkout —
+  `No module named tailnet_panel` at logon is otherwise indistinguishable from a
+  broken feature.
+* Audit gained the `daemon.` action family, so turning autostart on and off shows
+  up in 日志.
+
+### Notes
+
+* The approval queue is still in memory, so restarting the daemon forgets
+  anything waiting for a human. That was already true; it matters more now that
+  restarts are routine — the caller gets 「审批请求已失效」 rather than silence.
+* `tailscale serve` remains the exposure path (a real certificate, no open
+  port). The one-click button is 1.10.0; the command is already on the MCP page.
+
 ## [1.8.0] — 2026-12-07
 
 The hub made one machine hold every credential and hand them to any connected

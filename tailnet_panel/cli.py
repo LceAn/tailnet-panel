@@ -15,6 +15,7 @@ import socket
 import sys
 import threading
 import webbrowser
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import __version__, appconfig
@@ -46,6 +47,8 @@ def build_parser(settings: Optional[Dict[str, Any]] = None) -> argparse.Argument
   tailnet-panel --demo              # synthetic data, nothing touched
   tailnet-panel --readonly          # browse only, all writes rejected
   tailnet-panel --check             # doctor: is tailscaled reachable?
+  tailnet-panel daemon start        # headless hub that outlives the window
+  tailnet-panel daemon install      # start it at logon (no administrator)
 """,
     )
     parser.add_argument("-p", "--port", type=int,
@@ -158,6 +161,15 @@ def start_server(args: argparse.Namespace,
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    tokens = list(argv) if argv is not None else sys.argv[1:]
+
+    # ``daemon`` owns its own parser: mixing subcommands into the flag-only parser
+    # makes ``--port`` ambiguous between "the server I am starting" and "the
+    # daemon I am inspecting".
+    if tokens[:1] == ["daemon"]:
+        from . import paneld
+        return paneld.main(tokens[1:])
+
     saved = appconfig.load_settings()
     args = build_parser(saved).parse_args(argv)
     configure_logging(args.verbose)
@@ -213,6 +225,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = "http://%s:%d" % (display_host, port)
 
+    # When paneld spawned us, the pid file is ours to own: the parent's optimistic
+    # entry points at this process, and only this process knows it actually bound.
+    from . import paneld as paneld_mod
+    daemon_mode = bool(os.environ.get(paneld_mod.ENV_DAEMON))
+    if daemon_mode:
+        try:
+            paneld_mod.write_state({
+                "pid": os.getpid(), "port": port, "host": args.host,
+                "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "version": __version__, "command": list(tokens),
+            })
+        except OSError as exc:
+            print("could not write the pid file: %s" % exc, file=sys.stderr)
+
     info = runtime.backend.info()
     counts = ""
     try:
@@ -251,6 +277,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("\nstopping…")
     finally:
         service.stop()
+        if daemon_mode:
+            paneld_mod.clear_state()
     return 0
 
 

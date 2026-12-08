@@ -17,6 +17,7 @@ export const S = {
   mcp: null,               // MCP endpoint, scopes, tokens
   guard: null,             // rules, model state, approval queue
   guardPending: 0,         // badge count, refreshed by the shell
+  daemon: null,            // paneld: running, pid, autostart
   log: null,               // audit entries, newest first
   acl: {
     raw: "",

@@ -31,9 +31,11 @@ export async function render(root) {
 
 async function load(root) {
   try {
-    const [mcp, hub] = await Promise.all([get("/api/mcp"), get("/api/hub")]);
+    const [mcp, hub, daemon] = await Promise.all([
+      get("/api/mcp"), get("/api/hub"), get("/api/daemon").catch(() => null)]);
     S.mcp = mcp;
     S.hub = hub;
+    S.daemon = daemon;
   } catch (err) {
     root.innerHTML = `<div class="card"><div class="card-body">
       <div class="result-line bad">${icon("alert", 14)}
@@ -62,6 +64,7 @@ function paint(root) {
 
   root.innerHTML = `<div class="stack">
     ${hubCard(hubView)}
+    ${daemonCard(S.daemon)}
     ${panelCard(view, snippet)}
     ${tokenCard(view, tokens)}
     <div class="card">
@@ -101,6 +104,15 @@ function paint(root) {
 
   root.querySelector("#newBinding").addEventListener("click", () => bindingForm(root));
   root.querySelector("#newProfile").addEventListener("click", () => profileForm(root));
+  if (root.querySelector("#daemonAuto")) {
+    root.querySelector("#daemonAuto").addEventListener("click", () => daemonAction(root, "install"));
+  }
+  if (root.querySelector("#daemonAutoOff")) {
+    root.querySelector("#daemonAutoOff").addEventListener("click", () => daemonAction(root, "uninstall"));
+  }
+  if (root.querySelector("#daemonLog")) {
+    root.querySelector("#daemonLog").addEventListener("click", () => daemonLog(root));
+  }
   root.querySelectorAll("[data-test]").forEach((btn) => {
     btn.addEventListener("click", () => testBinding(root, btn));
   });
@@ -174,6 +186,97 @@ function hubCard(hubView) {
 function browserNote(hubView) {
   const kind = (hubView.kinds || [])[0];
   return kind ? `支持 ${(hubView.kinds || []).map((item) => esc(item.label)).join(" / ")}。` : "";
+}
+
+/* ---------------------------------------------------------------- daemon */
+function uptime(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  if (total < 60) return `${total} 秒`;
+  if (total < 3600) return `${Math.floor(total / 60)} 分钟`;
+  if (total < 86400) return `${Math.floor(total / 3600)} 小时 ${Math.floor((total % 3600) / 60)} 分`;
+  return `${Math.floor(total / 86400)} 天 ${Math.floor((total % 86400) / 3600)} 小时`;
+}
+
+/* The question this card answers is not "is it running" but "will it still be
+ * running when I close this window" — those are different, and only the second
+ * one matters to an agent that calls the hub at 3am. */
+function daemonCard(daemon) {
+  if (!daemon) return "";
+  const auto = daemon.autostart || {};
+  const outlives = !!daemon.outlivesWindow;
+  const serving = outlives || !!daemon.selfServing;
+
+  const pill = outlives ? `<span class="pill ok">常驻中</span>`
+    : serving ? `<span class="pill warn">随窗口</span>`
+      : `<span class="pill bad">未运行</span>`;
+
+  const state = outlives
+    ? `这个页面由 <span class="mono">paneld</span> 提供（pid ${daemon.pid}，已运行 ${uptime(daemon.uptimeSeconds)}）。关掉窗口不影响 MCP。`
+    : serving
+      ? `服务跑在当前窗口的进程里——关掉窗口，MCP 端点就跟着停了。`
+      : `没有读到在跑的服务：如果这个页面还能打开，说明它来自另一个进程；刷新一次再看。`;
+
+  const next = outlives
+    ? (auto.enabled
+      ? `已设为登录时自动启动，机器重启后由 paneld 接管。`
+      : `想让它在重启后自己回来，打开「开机自启」。`)
+    : (auto.enabled
+      ? `开机自启已设置：下次登录时 paneld 会先起来，窗口再连上去。`
+      : `装「开机自启」后，下次登录 paneld 会先起来，这个窗口就只是客户端了。`);
+
+  return `<div class="card">
+    <div class="card-head">
+      <div class="grow"><h2>${icon("server", 14)} 常驻运行</h2>
+        <p>agent 不会等你打开窗口。这里决定关掉窗口之后中枢还在不在</p></div>
+      <span class="inline-form">
+        ${pill}
+        ${auto.enabled
+          ? `<button class="btn sm" id="daemonAutoOff">取消开机自启</button>`
+          : `<button class="btn sm" id="daemonAuto">${icon("check", 12)} 开机自启</button>`}
+        <button class="btn sm ghost" id="daemonLog">日志</button>
+      </span>
+    </div>
+    <div class="card-body" style="padding-top:0">
+      <div class="rowline">
+        <div class="grow"><div class="lb">${state}</div>
+          <div class="dsc">${next}</div></div>
+        <span class="pill ${auto.enabled ? "ok" : "outline"}"
+          title="${esc(auto.path || "")}">${auto.enabled ? "开机自启已开" : "开机不自启"}</span>
+      </div>
+      <div class="hint" style="margin-top:10px">
+        命令行也可以：<span class="mono">tailnet-panel daemon start</span> /
+        <span class="mono">status</span> / <span class="mono">stop</span>。
+        自启用的是当前用户的启动项，不需要管理员，也不会以 SYSTEM 身份读另一份配置。
+      </div>
+    </div>
+  </div>`;
+}
+
+async function daemonAction(root, action) {
+  try {
+    const data = await post("/api/daemon", { action });
+    if (data.daemon) S.daemon = data.daemon;
+    toast(action === "install" ? "已设置开机自启" : "已取消开机自启");
+    paint(root);
+  } catch (err) {
+    toast(err.hint || err.message, "bad");
+  }
+}
+
+async function daemonLog(root) {
+  let data;
+  try {
+    data = await get("/api/daemon/log?lines=200");
+  } catch (err) {
+    toast(err.hint || err.message, "bad");
+    return;
+  }
+  modal({
+    title: "paneld 日志",
+    body: `<pre class="code-block" style="max-height:52vh;overflow:auto">${esc(data.text || "（还没有输出）")}</pre>
+      <div class="hint" style="margin-top:8px">${esc(data.path)}</div>`,
+    actions: [{ label: "关闭", value: "close" }],
+  });
 }
 
 function bindingRow(binding) {

@@ -37,6 +37,7 @@ from . import audit as audit_mod
 from . import guard as guard_mod
 from . import hub as hub_mod
 from . import mcp as mcp_mod
+from . import paneld as paneld_mod
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
 
@@ -762,6 +763,38 @@ class BaseHandler(BaseHTTPRequestHandler):
                     detail={"action": answer.get("action"), "ms": answer.get("ms")})
         return answer
 
+    # ------------------------------------------------------------------ daemon
+    def daemon_view(self) -> Dict[str, Any]:
+        """Whether the hub will still be here after this window closes."""
+        return paneld_mod.view(self.runtime)
+
+    def save_daemon(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        action = str(body.get("action") or "").strip()
+        if action == "install":
+            result = paneld_mod.install_autostart()
+            self.record("daemon.autostart", target="install",
+                        result="ok" if result.get("ok") else "error",
+                        error=str(result.get("detail") or "")[:200],
+                        detail={"kind": result.get("kind")})
+        elif action == "uninstall":
+            result = paneld_mod.uninstall_autostart()
+            self.record("daemon.autostart", target="uninstall",
+                        detail={"kind": (result.get("autostart") or {}).get("kind")})
+        else:
+            raise PanelError("只支持 install / uninstall；start 与 stop 走命令行",
+                             code="bad_request", status=400)
+        return {"ok": bool(result.get("ok")), "daemon": paneld_mod.view(self.runtime),
+                "detail": result.get("detail") or ""}
+
+    def daemon_log(self, query: Dict[str, list]) -> Dict[str, Any]:
+        try:
+            lines = int((query.get("lines", ["120"])[0] or "120"))
+        except ValueError:
+            lines = 120
+        return {"text": paneld_mod.tail_log(max(1, min(lines, 1000))),
+                "path": str(paneld_mod.log_path())}
+
     # --------------------------------------------------------------------- log
     def log_view(self, query: Dict[str, list]) -> Dict[str, Any]:
         try:
@@ -863,6 +896,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/mcp": self.mcp_view,
             "/api/hub": self.hub_view,
             "/api/guard": self.guard_view,
+            "/api/daemon": self.daemon_view,
+            "/api/daemon/log": lambda: self.daemon_log(query),
             "/api/log": lambda: self.log_view(query),
         }
         handler = routes.get(path)
@@ -903,7 +938,7 @@ class BaseHandler(BaseHTTPRequestHandler):
         if path in ("/api/app/settings", "/api/app/key", "/api/app/restart",
                     "/api/mcp/token", "/api/hub/binding", "/api/hub/profile",
                     "/api/hub/test", "/api/guard", "/api/guard/approve",
-                    "/api/guard/deny", "/api/guard/test"):
+                    "/api/guard/deny", "/api/guard/test", "/api/daemon"):
             if not self.panel_write():
                 return
             if path == "/api/app/restart":
@@ -935,6 +970,8 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return self.api(lambda: self.decide_approval(False, body))
             if path == "/api/guard/test":
                 return self.api(lambda: self.test_guard_model(body))
+            if path == "/api/daemon":
+                return self.api(lambda: self.save_daemon(body))
             return self.api(lambda: self.audited("panel.key", self.rotate_panel_key))
 
         if not self.require_write():

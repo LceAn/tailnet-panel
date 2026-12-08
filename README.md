@@ -53,7 +53,7 @@ disappears without a token.
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks. The API token itself is configured in **面板设置** — it is panel configuration, not tailnet content |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
-| **MCP** | no | Two directions: the **hub** (front other MCP servers, keep their credentials on this machine, group them into profiles, split them by account) and the panel's own MCP server (mint scoped tokens, copy a client config) — the Tailscale API key never leaves this machine |
+| **MCP** | no | Three things: the **hub** (front other MCP servers, keep their credentials on this machine, group them into profiles, split them by account), **常驻运行** (`paneld`: the hub survives the window, optional autostart), and the panel's own MCP server (mint scoped tokens, copy a client config) — the Tailscale API key never leaves this machine |
 | **审计 / Audit** | no | The verdict for every MCP call: rules (offline), an optional audit model (OpenAI-compatible), and a **queue of calls waiting for you** (approve to execute, the id fetches the result). Four levels: allow / notice / review / deny, plus shadow mode and three custom glob lists |
 | **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter (including **audit**), search, clear; persisted to `operations.log` |
 | **面板设置 / Panel settings** | no | **Account** (token state, rotate, a row-per-account list), **Web access switch**, bind address (local-only or LAN), port, LAN access key, read-only switch, default theme, update check, config file location and a copyable start command |
@@ -306,6 +306,7 @@ devices. So:
 | Panel settings | Writing them needs `X-Panel` + a same-origin `Origin`, but is **exempt from read-only mode** — otherwise turning read-only on would be a one-way door |
 | MCP tokens | Not the panel key: `Bearer tnpmcp_…`, stored as SHA-256 only, scoped per capability, revocable one by one, mintable only from this machine; every write tool is refused while the panel is read-only |
 | Automatic audit | Every call on both MCP endpoints is classified before it executes: org deletion and credential exports are refused, deletes / permission changes / ACL rewrites are parked for a human. Rules and model settings are writable only from this machine |
+| Autostart | Only ever a **per-user** entry (Startup folder / launchd agent / systemd user unit) — no system service, no administrator, and install/uninstall is written to the log |
 | Audit trail | Writes, logins and MCP calls are persisted; failures and refused calls are recorded the same way |
 
 Threat model, in one line: a malicious web page in your browser, or another
@@ -428,6 +429,44 @@ The choices worth knowing about:
   tools, and a panel token cannot open a profile; the error says which door the
   token belongs to.
 
+## Staying up: closing the window is not a shutdown
+
+Until now the window and the hub were the same process. Close the window and the
+MCP endpoint, the tokens and the approval queue went with it. Agents do not wait
+for you to open a window — they call at 3am and get a connection error.
+
+`paneld` splits the two. It is the server; the window is a client that happens to
+run on the same machine:
+
+```bash
+tailnet-panel daemon start      # detached, no window, survives the terminal
+tailnet-panel daemon status     # running? pid, address, uptime, autostart
+tailnet-panel daemon install    # start at logon, no administrator
+```
+
+The 「常驻运行」 card on the MCP page turns that into three readable states:
+
+| State | Meaning |
+| --- | --- |
+| **常驻中** | This page is served by `paneld`. Close the window whenever — MCP stays up |
+| **随窗口** | The server lives inside the window process. Close it and the endpoint goes |
+| not running | No process, or the pid file points at one that already exited (shown as `stale`, then cleaned up) |
+
+**Why not a Windows service:** a service runs as `SYSTEM` and reads a different
+`%APPDATA%`, where none of your hub credentials or settings exist — it would
+start an empty panel. So autostart is per user: a `.cmd` in the Startup folder on
+Windows, a launchd agent with `KeepAlive` on macOS, a `systemd --user` unit with
+`Restart=always` on Linux. All three run as you, need no administrator, and
+uninstall by deleting a file.
+
+A daemon has no console, so its output goes to
+`%APPDATA%\TailnetPanel\paneld\paneld.log` (rotated at 2 MB) and the 日志 button
+on that card shows the tail.
+
+One known cost: the approval queue is in memory, so **restarting the daemon
+forgets calls that were waiting for a human**. The caller gets 「审批请求已失效」
+rather than silence — but do not treat `daemon restart` as a refresh button.
+
 ## Audit: rules, a model, a human
 
 The hub gives an agent permission to delete a repository — that is why it exists,
@@ -508,6 +547,20 @@ delete a device and was blocked" is the useful half of an audit trail.
 | `--check` | — | print a diagnostic report and exit non-zero if the daemon is unreachable |
 | `-v`, `-vv` | off | INFO / DEBUG logging (DEBUG logs every request) |
 
+### Staying up: `tailnet-panel daemon`
+
+| Command | What it does |
+| --- | --- |
+| `daemon start` / `stop` / `restart` | headless hub in the background; `start` only reports success once the port answers |
+| `daemon status [--json]` | running, pid, address, uptime, autostart |
+| `daemon install` / `uninstall` | add/remove autostart for **this user**, no administrator |
+| `daemon logs [-n 120]` | tail `paneld.log` |
+
+The pid file lives in `%APPDATA%\TailnetPanel\paneld\pid.json`. "Running" takes
+two checks: the process is alive **and** that port answers `/api/health` — Windows
+reuses pids, and a pid alone yields a confident "running" that points at nothing.
+When the process is gone the state reads `stale` and is cleared.
+
 ## HTTP API
 
 All responses are JSON. Writes need `X-Panel: 1`.
@@ -549,6 +602,9 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `GET`/`POST` | `/api/guard` | audit state (rules, model, pending queue, recent verdicts) · save config (local clients only) |
 | `POST` | `/api/guard/approve` · `/api/guard/deny` | approve (runs the call once in the background) or refuse; body `{"id": "ap_…"}` |
 | `POST` | `/api/guard/test` | one sample call through the audit model; returns action / risk / duration |
+| `GET` | `/api/daemon` | daemon state: running, pid, uptime, **whether it outlives the window**, autostart |
+| `GET` | `/api/daemon/log?lines=` | tail of `paneld.log` |
+| `POST` | `/api/daemon` | `{"action": "install"\|"uninstall"}` for autostart (local only) |
 | `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`guard`/`error`; DELETE clears it |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
