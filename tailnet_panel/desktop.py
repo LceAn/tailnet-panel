@@ -209,19 +209,50 @@ def _acquire_window_lock() -> bool:
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
 
 
-def _focus_existing_window(title: str = "Tailnet Panel") -> bool:
-    """Bring the window that is already open to the front."""
+def _find_window(part: str = "Tailnet Panel") -> int:
+    """First visible top-level window whose title contains ``part``."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    hits = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length and user32.IsWindowVisible(hwnd):
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            if part in buffer.value:
+                hits.append(hwnd)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return hits[0] if hits else 0
+
+
+def _focus_existing_window(part: str = "Tailnet Panel", wait: float = 6.0) -> bool:
+    """Bring the window that is already open to the front.
+
+    FindWindowW() matches the title exactly, and this window's title is the page
+    title — it changes when you navigate. Enumerating and matching a substring
+    survives that. The wait covers the case where the other instance is still
+    building its window when the second click lands.
+    """
     if os.name != "nt":
         return False
     import ctypes
 
     user32 = ctypes.windll.user32
-    hwnd = user32.FindWindowW(None, title)
-    if not hwnd:
-        return False
-    user32.ShowWindow(hwnd, 9)          # SW_RESTORE
-    user32.SetForegroundWindow(hwnd)
-    return True
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        hwnd = _find_window(part)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return True
+        time.sleep(0.3)
+    return False
 
 
 def _window_url(host: str, port: int) -> str:
@@ -237,30 +268,6 @@ def _window_url(host: str, port: int) -> str:
     except Exception:  # noqa: BLE001 - a read-only window is still a working window
         token = ""
     return base + ("/?k=" + token if token else "")
-
-
-def _ensure_daemon(host: str, port: int, timeout: float = 15.0) -> bool:
-    """Start paneld and wait for it to answer. True when the hub is up.
-
-    The window build used to serve the panel from inside the GUI process, and in
-    that shape the tailscale CLI answered nothing at all (a no-console process
-    hands its children something they refuse). Serving from a headless child is
-    both the shape that works and the shape the product wants: closing the window
-    no longer takes the MCP endpoint down with it.
-    """
-    from . import paneld
-
-    try:
-        paneld.start(host, port)
-    except Exception as exc:  # noqa: BLE001 - fall back to the in-process server
-        print("守护进程起不来（%s），改由窗口进程提供服务" % exc, file=sys.stderr)
-        return False
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if already_running(host, port):
-            return True
-        time.sleep(0.4)
-    return False
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -311,14 +318,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         except OSError as exc:
             print("could not persist the access key: %s" % exc, file=sys.stderr)
 
-    from . import paneld as paneld_mod
-    daemon_spawned = bool(os.environ.get(paneld_mod.ENV_DAEMON))
-
-    if args.window and not daemon_spawned and _ensure_daemon(args.host, args.port):
-        url = _window_url(args.host, args.port)
-        print("面板由后台服务提供：%s（关掉窗口不会停）" % url.split("?")[0], file=sys.stderr)
-        return open_window(url, args) or 0
-
+    # No daemon is started behind your back: one window, one process. 常驻 is a
+    # switch in the panel, and when it is on the window simply attaches to the
+    # server that is already there (the branch below).
     if already_running(args.host, args.port):
         url = "http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host,
                                 args.port)
@@ -381,6 +383,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         code = open_window(service.shell_url(), args)
+        if code is None:
+            # The window belongs to a browser we cannot wait on; serve until the
+            # app is closed for real.
+            try:
+                service.wait()
+            except KeyboardInterrupt:
+                pass
+            code = 0
     finally:
         service.stop()
         if daemon_mode:
@@ -454,9 +464,17 @@ def app_window(url: str, args: argparse.Namespace) -> int:
         if attempt == 1:
             time.sleep(1.5)
 
-    print("窗口交给已有浏览器进程；如果没看到窗口，地址是 %s" % url, file=sys.stderr)
-    webbrowser.open(url)
-    return 0
+    # Two instant exits in a row: Edge handed the URL to the instance that owns
+    # this profile. The window exists but its process is not ours to wait on, so
+    # nobody would be left serving if we returned — keep the server up and let the
+    # window use it. If there is no window either, fall back to the browser and
+    # *still* keep serving, or the tab would open onto a dead port.
+    if not _find_window():
+        print("没等到窗口，改用默认浏览器：%s" % url, file=sys.stderr)
+        webbrowser.open(url)
+    print("窗口由已有的浏览器进程持有，面板继续在 %s 提供服务" % url.split("?")[0],
+          file=sys.stderr)
+    return None
 
 
 if __name__ == "__main__":  # pragma: no cover - entry point

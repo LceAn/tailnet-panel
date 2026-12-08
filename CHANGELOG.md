@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.2] — 2026-12-09
+
+The one-file build was the wrong shape for a desktop app: it unpacked ~10 MB into
+`%TEMP%` on every start, ran as two processes, and could delete its own assets
+underneath a running server.
+
+### Changed
+
+* **The desktop build is a directory, not a single file.** `dist/Tailnet Panel/`
+  starts in a fraction of a second instead of ~3 s, shows up as **one** process in
+  Task Manager instead of two, and no longer has an unpack step that can vanish.
+  `--onefile` still exists for anyone who wants the old shape.
+* **One window is one process again.** 1.11.0 made the window start a headless
+  hub behind your back, which doubled the process count for no visible reason.
+  The window serves itself; 常驻 stays an explicit switch in the panel.
+* **A second launch reliably raises the first window.** `FindWindowW` matched the
+  title exactly, and this window's title is the page title — so it usually missed.
+  Windows are now enumerated and matched by substring, with a short wait for the
+  other instance to finish opening its window.
+
 ## [1.11.1] — 2026-12-09
 
 1.11.0 read the separation too literally: it made the browser read-only, so a

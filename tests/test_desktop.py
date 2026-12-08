@@ -36,10 +36,24 @@ class WindowCommandTests(unittest.TestCase):
         args = mock.Mock(browser="browser.exe", shell="app")
         with mock.patch.object(desktop, "find_browser", return_value="browser.exe"), \
                 mock.patch.object(desktop.subprocess, "Popen", return_value=process) as popener, \
+                mock.patch.object(desktop, "_find_window", return_value=0), \
                 mock.patch.object(desktop.webbrowser, "open") as opener:
-            self.assertEqual(desktop.app_window("http://127.0.0.1:1/", args), 0)
+            # None means "someone else owns the window, keep serving" — returning 0
+            # would stop the server under a window that is still on screen.
+            self.assertIsNone(desktop.app_window("http://127.0.0.1:1/", args))
         opener.assert_called_once()
         self.assertEqual(popener.call_count, 2)
+
+    def test_a_delegated_window_does_not_open_a_second_browser(self):
+        process = mock.Mock()
+        process.wait.return_value = 0
+        args = mock.Mock(browser="browser.exe", shell="app")
+        with mock.patch.object(desktop, "find_browser", return_value="browser.exe"), \
+                mock.patch.object(desktop.subprocess, "Popen", return_value=process), \
+                mock.patch.object(desktop, "_find_window", return_value=1234), \
+                mock.patch.object(desktop.webbrowser, "open") as opener:
+            self.assertIsNone(desktop.app_window("http://127.0.0.1:1/", args))
+        opener.assert_not_called()
 
     def test_a_window_that_stayed_up_reports_its_exit_code(self):
         process = mock.Mock()

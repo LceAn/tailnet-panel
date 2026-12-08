@@ -239,14 +239,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         except OSError as exc:
             print("could not write the pid file: %s" % exc, file=sys.stderr)
 
-    info = runtime.backend.info()
-    counts = ""
-    try:
-        snapshot = runtime.backend.snapshot(force=True)
-        counts = "%d (%d online)" % (len(snapshot["peers"]),
-                                     sum(1 for p in snapshot["peers"] if p["online"]))
-    except Exception as exc:  # noqa: BLE001 - the panel still works read-wise
-        counts = "unavailable — %s" % getattr(exc, "message", exc)
+    # A forced snapshot here blocks the first painted frame: `tailscale status`
+    # is the slowest thing in the process, and the page asks for it anyway. The
+    # window build waits for nobody; the CLI banner still reports real numbers
+    # because a terminal user is watching for them.
+    if desktop:
+        info = {"exe": getattr(runtime.backend, "exe", "")}
+        counts = "见页面"
+    else:
+        info = runtime.backend.info()
+        counts = ""
+        try:
+            snapshot = runtime.backend.snapshot(force=True)
+            counts = "%d (%d online)" % (len(snapshot["peers"]),
+                                         sum(1 for p in snapshot["peers"] if p["online"]))
+        except Exception as exc:  # noqa: BLE001 - the panel still works read-wise
+            counts = "unavailable — %s" % getattr(exc, "message", exc)
 
     listen = "%s:%d" % (args.host, port)
     lan = runtime.requires_key

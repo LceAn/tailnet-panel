@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 SPEC = HERE / "tailnet-panel.spec"
 SPEC_NATIVE = HERE / "tailnet-panel-native.spec"
+SPEC_DIR = HERE / "tailnet-panel-dir.spec"
 ICON = HERE / "icon.ico"
 
 # PyInstaller's PySide6 hook copies everything Qt ships, not the subset the
@@ -102,9 +103,15 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="print the command and exit")
     parser.add_argument("--native", action="store_true",
                         help="Qt WebEngine build: a real window, a much bigger directory")
+    parser.add_argument("--onefile", action="store_true",
+                        help="single .exe (unpacks to %%TEMP%% on every start, two processes)")
     args = parser.parse_args()
-    spec = SPEC_NATIVE if args.native else SPEC
-    work = HERE / ("build-native" if args.native else "build")
+    if args.native:
+        spec, work = SPEC_NATIVE, HERE / "build-native"
+    elif args.onefile:
+        spec, work = SPEC, HERE / "build"
+    else:
+        spec, work = SPEC_DIR, HERE / "build-dir"
 
     ensure_icon()
 
@@ -130,7 +137,8 @@ def main() -> int:
         print("build failed", file=sys.stderr)
         return result.returncode
 
-    target = REPO / "dist" / ("Tailnet Panel" if args.native else "Tailnet Panel.exe")
+    onefile = args.onefile and not args.native
+    target = REPO / "dist" / ("Tailnet Panel.exe" if onefile else "Tailnet Panel")
     if not target.exists():
         print("build finished but %s is missing" % target, file=sys.stderr)
         return 1
