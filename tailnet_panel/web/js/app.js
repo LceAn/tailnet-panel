@@ -45,7 +45,7 @@ const NAV_GROUPS = [
   ] },
   { id: "machine", label: "本机", items: [
     { id: "local", label: "本机设置", icon: "laptop" },
-    { id: "settings", label: "面板设置", icon: "gear" },
+    { id: "settings", label: "面板设置", icon: "gear", desktopOnly: true },
     { id: "about", label: "关于", icon: "info" },
   ] },
 ];
@@ -82,7 +82,7 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
   const root = viewEl();
   root.className = "content view";
   document.getElementById("ptitle").textContent = mod.meta.title;
-  document.getElementById("psub").innerHTML = mod.meta.subtitle ? mod.meta.subtitle() : "";
+  paintSub(mod);
   paintNav();
 
   try {
@@ -94,7 +94,7 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
     </div></div>`;
     toast("页面加载失败：" + err.message, "bad");
   }
-  document.getElementById("psub").innerHTML = mod.meta.subtitle ? mod.meta.subtitle() : "";
+  paintSub(mod);
   paintNav();
 
   if (deviceId && id === "devices") {
@@ -113,10 +113,21 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
 }
 
 /* ---------------------------------------------------------------- navigation */
+function paintSub(mod) {
+  const sub = document.getElementById("psub");
+  sub.innerHTML = mod.meta.subtitle ? mod.meta.subtitle() : "";
+  if (S.caps && !S.caps.desktop) {
+    sub.insertAdjacentHTML("beforeend",
+      ' <span class="pill outline" title="浏览器打开的面板只用于查看">只读视图</span>');
+  }
+}
+
 function paintNav() {
   const nav = document.getElementById("nav");
   const deviceCount = devices.deviceRows().length;
-  const visible = (item) => !item.needToken || hasToken();
+  const desktop = !S.caps || S.caps.desktop;
+  const visible = (item) => (!item.needToken || hasToken())
+    && (!item.desktopOnly || desktop);
   const button = (item) => {
     let badge = "";
     if (item.badge === "devices" && deviceCount) {
@@ -495,7 +506,18 @@ function bindGlobal() {
 }
 
 bindGlobal();
-boot().then(() => {
+boot().then(async () => {
+  // Who is asking decides what the sidebar offers. A browser tab attached to the
+  // desktop panel is a viewer: no 面板设置, and the server refuses its writes.
+  try {
+    S.caps = await (await fetch("/api/app/caps")).json();
+  } catch {
+    S.caps = { desktop: true, readonly: false };
+  }
   const route = parseRoute();
+  if (!S.caps.desktop && route.id === "settings") {
+    document.getElementById("psub").innerHTML = "只读视图 · 修改请回到桌面窗口";
+    return go("overview");
+  }
   go(route.id, { deviceId: route.deviceId });
 });

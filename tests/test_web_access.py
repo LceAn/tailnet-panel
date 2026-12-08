@@ -78,6 +78,17 @@ class WebCase(unittest.TestCase):
         finally:
             conn.close()
 
+    def get(self, path: str, headers: Optional[Dict[str, str]] = None):
+        status, head, raw = self.call("GET", path, headers=headers)
+        return status, (self.json_body(status, head, raw) if raw else {})
+
+    def post(self, path: str, body: Optional[Dict[str, Any]] = None,
+             headers: Optional[Dict[str, str]] = None):
+        sent = {"X-Panel": "1"}
+        sent.update(headers or {})
+        status, head, raw = self.call("POST", path, body, sent)
+        return status, (self.json_body(status, head, raw) if raw else {})
+
     def json_body(self, status, headers, raw):
         self.assertIn("application/json", headers.get("Content-Type", ""))
         return json.loads(raw.decode("utf-8"))
@@ -230,3 +241,40 @@ class SettingsFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DesktopOnlyTests(WebCase):
+    """A browser tab attached to the desktop panel is a viewer, not an operator."""
+
+    settings = {"web": True}
+
+    def setUp(self):
+        super().setUp()
+        # The desktop build always has a shell token; without it the window could
+        # not load its own page either.
+        self.runtime.shell_token = "shell-secret"
+
+    def test_the_capability_view_says_who_is_asking(self):
+        status, body = self.get("/api/app/caps")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["desktop"], "no shell cookie means a browser")
+
+        status, body = self.get("/api/app/caps", headers={"Cookie": "tp_shell=shell-secret"})
+        self.assertTrue(body["desktop"])
+
+    def test_the_window_gets_its_token_locally(self):
+        # Loopback only: this is how a window attached to an existing daemon
+        # identifies itself instead of arriving as an anonymous browser.
+        status, body = self.get("/api/app/shell-token")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["token"], "shell-secret")
+
+    def test_a_browser_cannot_write_anything(self):
+        status, body = self.post("/api/local/prefs", {"shieldsUp": True})
+        self.assertEqual(status, 403)
+        self.assertEqual(body["code"], "desktop_only")
+        self.assertIn("桌面", body["error"])
+
+    def test_the_window_can(self):
+        status, body = self.post("/api/app/settings", {"theme": "dark"},
+                                 headers={"Cookie": "tp_shell=shell-secret"})
+        self.assertEqual(status, 200, body)

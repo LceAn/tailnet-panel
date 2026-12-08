@@ -438,6 +438,44 @@ class BaseHandler(BaseHTTPRequestHandler):
             return True
         return self.client_is_local() or self.key_ok()
 
+    def is_desktop_shell(self) -> bool:
+        """True only for the window this program opened itself.
+
+        The window gets a one-time token in its URL, trades it for a cookie, and
+        every later request carries that cookie. A browser cannot guess it, and a
+        LAN client cannot get one — so this is the line between "the operator at
+        this machine" and "a page someone else opened".
+        """
+        if not self.runtime.desktop or not self.runtime.shell_token:
+            return False
+        cookies = self.headers.get("Cookie") or ""
+        for part in cookies.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE_SHELL and hmac.compare_digest(value, self.runtime.shell_token):
+                return True
+        return False
+
+    def shell_token_view(self) -> Dict[str, Any]:
+        """Hand the window its cookie token.
+
+        Loopback only. The window and a local browser tab are the same person at
+        the same machine, so this is not a new trust boundary — it exists so a
+        window attached to an *already running* daemon can still identify itself
+        instead of arriving as an anonymous browser and landing in read-only.
+        """
+        if not self.client_is_local():
+            raise PanelError("只在本机可用", code="forbidden", status=403)
+        return {"token": self.runtime.shell_token or ""}
+
+    def caps_view(self) -> Dict[str, Any]:
+        return {
+            # A terminal-launched server has no window, so the browser *is* the
+            # operator there. Only the desktop build has a second, weaker surface.
+            "desktop": self.is_desktop_shell() or not self.runtime.desktop,
+            "readonly": bool(self.runtime.readonly),
+            "version": __version__,
+        }
+
     def panel_write(self) -> bool:
         """Panel settings are writable even in read-only mode.
 
@@ -1030,6 +1068,8 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/health": self.runtime.health,
             "/api/app/settings": self.panel_settings_view,
             "/api/app/about": self.about_view,
+            "/api/app/caps": self.caps_view,
+            "/api/app/shell-token": self.shell_token_view,
             "/api/app/update": lambda: self.update_check(query),
             "/api/status": lambda: self.runtime.backend.snapshot(
                 force=query.get("force", ["0"])[0] == "1"),
@@ -1086,6 +1126,17 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not self.web_allowed():
             return self.send_json(
                 403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
+
+        # One rule for the whole surface: changes are made in the desktop window.
+        # The browser view is for looking — a shared link or a LAN tab must not be
+        # able to mint tokens, rewrite ACLs or retune the panel.
+        if (path.startswith("/api/") and self.runtime.desktop
+                and not self.is_desktop_shell()):
+            return self.send_json(403, {
+                "error": "只读视图：这类修改请在桌面窗口里做",
+                "code": "desktop_only",
+                "hint": "这个页面只是给你看一眼；修改请回到 Tailnet Panel 窗口。",
+            })
 
         # Panel settings are handled before the tailnet write gate on purpose:
         # read-only protects the tailnet, and turning it off again must stay

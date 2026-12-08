@@ -224,6 +224,21 @@ def _focus_existing_window(title: str = "Tailnet Panel") -> bool:
     return True
 
 
+def _window_url(host: str, port: int) -> str:
+    """The URL the window should open, with the cookie token when we can get one."""
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    base = "http://%s:%d" % (shown, port)
+    try:
+        import json
+        import urllib.request
+
+        with urllib.request.urlopen(base + "/api/app/shell-token", timeout=2.0) as response:
+            token = (json.load(response) or {}).get("token") or ""
+    except Exception:  # noqa: BLE001 - a read-only window is still a working window
+        token = ""
+    return base + ("/?k=" + token if token else "")
+
+
 def _ensure_daemon(host: str, port: int, timeout: float = 15.0) -> bool:
     """Start paneld and wait for it to answer. True when the hub is up.
 
@@ -300,9 +315,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     daemon_spawned = bool(os.environ.get(paneld_mod.ENV_DAEMON))
 
     if args.window and not daemon_spawned and _ensure_daemon(args.host, args.port):
-        url = "http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host,
-                                args.port)
-        print("面板由后台服务提供：%s（关掉窗口不会停）" % url, file=sys.stderr)
+        url = _window_url(args.host, args.port)
+        print("面板由后台服务提供：%s（关掉窗口不会停）" % url.split("?")[0], file=sys.stderr)
         return open_window(url, args) or 0
 
     if already_running(args.host, args.port):
@@ -315,7 +329,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                   file=sys.stderr)
             return 0
         print("面板已经在 %s 运行，直接打开窗口" % url, file=sys.stderr)
-        return open_window(url, args) or 0
+        return open_window(_window_url(args.host, args.port), args) or 0
 
     try:
         service = cli.start_server(args, settings, desktop=True)

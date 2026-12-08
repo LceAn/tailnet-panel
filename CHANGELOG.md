@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] — 2026-12-08
+
+Two surfaces were being maintained as one. A browser tab could rewrite ACLs, mint
+a token and retune the panel exactly like the window could, which meant every
+feature had to be safe for both — and the double track is what made the last few
+days look like whack-a-mole. This release picks one: **the window is the only
+place that changes anything.**
+
+### Changed
+
+* **The browser view is read-only.** A browser attached to the desktop panel sees
+  the same pages, minus 面板设置, with a 「只读视图」 marker in the header; every
+  write to `/api/*` answers `403 desktop_only` with a sentence telling you where
+  to do it instead. Reads, including 审计 and 日志, are untouched.
+* **The window proves who it is.** It trades `?k=` for the `tp_shell` cookie at
+  startup; when it attaches to an already-running `paneld` it fetches the token
+  from `/api/app/shell-token` (loopback only) so it never arrives as an anonymous
+  browser.
+* **`archive/web-console/`** keeps the old shape — a terminal-launched server and
+  a browser that could write — as a launcher plus a frozen snapshot, with a
+  README explaining why it is archived. It runs; it just gives you the read-only
+  view, because the writable browser path is gone on purpose.
+
+### Notes
+
+* A terminal-launched server (`python -m tailnet_panel`) still counts as an
+  operator surface: there is no window, so the browser *is* the window there.
+  Only the desktop build has the second, weaker surface to guard against.
+
 ## [1.10.4] — 2026-12-08
 
 Two things a desktop app owes you: data on the first screen, and one window.

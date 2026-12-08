@@ -18,6 +18,7 @@ export const S = {
   guard: null,             // rules, model state, approval queue
   guardPending: 0,         // badge count, refreshed by the shell
   daemon: null,            // paneld: running, pid, autostart
+  caps: null,              // desktop window vs. a browser looking in
   log: null,               // audit entries, newest first
   acl: {
     raw: "",
