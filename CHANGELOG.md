@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.4] — 2026-12-08
+
+Two things a desktop app owes you: data on the first screen, and one window.
+
+### Fixed
+
+* **The windowed build could not read Tailscale at all.** A no-console process
+  hands its children an invalid stdin handle, and `tailscale status` exited 1
+  with no output — the panel showed 「读取 tailscale 状态失败」 on every page
+  while the same command worked in a terminal. Children now get
+  `stdin=DEVNULL`.
+* **Edge replaced the window with 「无法更新 Microsoft Edge」.** The app window
+  now launches with component updates and background networking off, so a
+  blocked updater can no longer take over the only page we need it to render.
+* **A second double-click opened a second window (and sometimes a second
+  server).** A named mutex makes the window single-instance; the second launch
+  restores and focuses the existing window instead of spawning anything.
+* **The window now runs on a headless hub.** Window mode asks `paneld` to serve
+  and only falls back to an in-process server if that fails, so closing the
+  window no longer takes the MCP endpoint with it.
+* **A failed status call is retried once.** On Windows the CLI occasionally
+  exits with no output when spawned without a console; a silent exit is not
+  evidence that Tailscale is down, and the error now names the exit code.
+
 ## [1.10.3] — 2026-12-08
 
 `daemon start` with no flags ignored the panel's own settings and bound 8724

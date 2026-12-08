@@ -94,6 +94,13 @@ def window_command(browser: str, url: str) -> List[str]:
         "--user-data-dir=" + profile,
         "--no-first-run",
         "--no-default-browser-check",
+        # Edge's updater can fail (captive proxy, blocked Microsoft endpoints) and
+        # then the app window is replaced by a full-page "无法更新 Microsoft Edge".
+        # These flags keep the browser from trying: the window only has to render
+        # one local page.
+        "--disable-component-update",
+        "--disable-background-networking",
+        "--disable-features=msEdgeUpdate,msEdgeFirstRunExperience",
         # Without this the browser can stay resident after the window closes and
         # the panel would look like it is still running.
         "--disable-background-mode",
@@ -182,6 +189,65 @@ def pick_port(flag_port: int, asked: bool) -> int:
     return 0 if flag_port in (0, appconfig.DEFAULT_PORT) else flag_port
 
 
+# --------------------------------------------------------------- single window
+_MUTEX_HANDLE = None
+
+
+def _acquire_window_lock() -> bool:
+    """True for the first window; False when one is already open.
+
+    A named mutex is the only thing that is actually atomic here — a pid file can
+    be stale, and checking "is a window open" is a race. The handle is kept for
+    the life of the process; the kernel drops it when the last one exits.
+    """
+    global _MUTEX_HANDLE
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    _MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\TailnetPanelWindow")
+    return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+def _focus_existing_window(title: str = "Tailnet Panel") -> bool:
+    """Bring the window that is already open to the front."""
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    hwnd = user32.FindWindowW(None, title)
+    if not hwnd:
+        return False
+    user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def _ensure_daemon(host: str, port: int, timeout: float = 15.0) -> bool:
+    """Start paneld and wait for it to answer. True when the hub is up.
+
+    The window build used to serve the panel from inside the GUI process, and in
+    that shape the tailscale CLI answered nothing at all (a no-console process
+    hands its children something they refuse). Serving from a headless child is
+    both the shape that works and the shape the product wants: closing the window
+    no longer takes the MCP endpoint down with it.
+    """
+    from . import paneld
+
+    try:
+        paneld.start(host, port)
+    except Exception as exc:  # noqa: BLE001 - fall back to the in-process server
+        print("守护进程起不来（%s），改由窗口进程提供服务" % exc, file=sys.stderr)
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if already_running(host, port):
+            return True
+        time.sleep(0.4)
+    return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _redirect_output_when_frozen()
     tokens = list(argv) if argv is not None else sys.argv[1:]
@@ -198,6 +264,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser(saved)
     args = parser.parse_args(argv)
     args.open_browser = False  # the window is the browser
+
+    if args.window and not _acquire_window_lock():
+        # Second double-click: do not spawn a second window (or a second server on
+        # another port) — raise the one that is already open.
+        if _focus_existing_window():
+            print("面板已经打开，已切到那个窗口", file=sys.stderr)
+            return 0
+        print("面板已经在运行，这次不再开新窗口。", file=sys.stderr)
+        return 0
     cli.configure_logging(args.verbose)
 
     asked_port = (any(tok in ("-p", "--port") or tok.startswith("--port=") for tok in tokens)
@@ -220,6 +295,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             appconfig.save_settings(settings)
         except OSError as exc:
             print("could not persist the access key: %s" % exc, file=sys.stderr)
+
+    from . import paneld as paneld_mod
+    daemon_spawned = bool(os.environ.get(paneld_mod.ENV_DAEMON))
+
+    if args.window and not daemon_spawned and _ensure_daemon(args.host, args.port):
+        url = "http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host,
+                                args.port)
+        print("面板由后台服务提供：%s（关掉窗口不会停）" % url, file=sys.stderr)
+        return open_window(url, args) or 0
 
     if already_running(args.host, args.port):
         url = "http://%s:%d" % ("127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host,

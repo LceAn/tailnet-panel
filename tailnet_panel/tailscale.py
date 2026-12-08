@@ -219,8 +219,13 @@ class Tailscale:
 
     # ---------------------------------------------------------------- helpers
     def run(self, args: List[str], timeout: float = 20.0) -> subprocess.CompletedProcess:
+        # stdin is left as DEVNULL on purpose: a windowed (no console) build has
+        # invalid std handles, and inheriting one makes some console programs exit
+        # non-zero with no output at all — which the panel then reports as
+        # "tailscale 未连接" while the CLI works fine in a terminal.
         kwargs: Dict[str, Any] = dict(capture_output=True, text=True, encoding="utf-8",
-                                      errors="replace", timeout=timeout)
+                                      errors="replace", timeout=timeout,
+                                      stdin=subprocess.DEVNULL)
         if os.name == "nt":
             kwargs["creationflags"] = CREATE_NO_WINDOW
         try:
@@ -272,12 +277,22 @@ class Tailscale:
 
             # Run outside the cache check so parallel requests coalesce on the
             # lock instead of each spawning a process.
+            # One retry on purpose: on Windows the CLI occasionally exits 1 with
+            # no output at all when it is spawned from a process without a console
+            # (antivirus interception, a half-started tailscaled). A silent exit
+            # is not evidence that Tailscale is down.
             result = self.run(["status", "--json"], timeout=25.0)
             if result.returncode != 0:
+                time.sleep(0.4)
+                retry = self.run(["status", "--json"], timeout=25.0)
+                if retry.returncode == 0:
+                    result = retry
+            if result.returncode != 0:
                 message = (result.stderr or result.stdout or "").strip()
-                raise TailscaleError(message[:800] or "读取 tailscale 状态失败",
-                                     code="tailscale_not_connected",
-                                     hint="确认 Tailscale 已登录并正在运行。")
+                raise TailscaleError(
+                    message[:800] or "读取 tailscale 状态失败（退出码 %d）" % result.returncode,
+                    code="tailscale_not_connected",
+                    hint="确认 Tailscale 已登录并正在运行。")
             try:
                 data = json.loads(result.stdout or "{}")
             except ValueError:
