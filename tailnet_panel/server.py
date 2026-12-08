@@ -37,6 +37,7 @@ from . import audit as audit_mod
 from . import guard as guard_mod
 from . import hub as hub_mod
 from . import mcp as mcp_mod
+from . import oauth as oauth_mod
 from . import paneld as paneld_mod
 from .config import config_path
 from .errors import PanelError, ReadOnlyError
@@ -178,6 +179,11 @@ class Runtime:
         self.mcp = mcp_tokens
         self.hub = hub_store
         self.guard = guard_store
+        # A refreshed OAuth token has to reach the file, or the next request
+        # refreshes again and the provider eventually rate-limits us.
+        hub_mod.set_refresher(
+            lambda binding: hub_store.update_oauth(binding.get("id") or "",
+                                                   binding.get("oauth") or {}))
         # Set by whoever owns the listening socket (see service.PanelService).
         # With it the panel can apply a new bind address without the operator
         # hunting down the terminal, so a missing hook is a real limitation and
@@ -795,6 +801,118 @@ class BaseHandler(BaseHTTPRequestHandler):
         return {"text": paneld_mod.tail_log(max(1, min(lines, 1000))),
                 "path": str(paneld_mod.log_path())}
 
+    # ------------------------------------------------------------------ oauth
+    def oauth_redirect(self) -> str:
+        port = int(getattr(self.runtime, "running_port", 0) or 0)
+        return "http://127.0.0.1:%d/oauth/callback" % port
+
+    def oauth_start(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Mint a consent URL for one binding. State stays in memory."""
+        self._hub_write_guard()
+        ident = str(body.get("id") or "").strip()
+        binding = self.runtime.hub.binding(ident)
+        if binding is None:
+            raise PanelError("没有这个账号", code="not_found", status=404)
+        auth = binding.get("auth") or {}
+        if (auth.get("type") or "token") != "oauth":
+            raise PanelError("这个账号用的是令牌认证，不需要 OAuth 授权",
+                             code="bad_request", status=400)
+        redirect = self.oauth_redirect()
+        try:
+            started = oauth_mod.begin(auth, redirect, ident)
+        except oauth_mod.OAuthError as exc:
+            raise PanelError(str(exc), code="bad_request", status=400)
+        self.record("oauth.start", target=ident,
+                    detail={"redirect": redirect})
+        return {"ok": True, "url": started["url"], "redirect": redirect}
+
+    def oauth_revoke(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        ident = str(body.get("id") or "").strip()
+        binding = self.runtime.hub.binding(ident)
+        if binding is None:
+            raise PanelError("没有这个账号", code="not_found", status=404)
+        tokens = binding.get("oauth") or {}
+        revoked = oauth_mod.revoke(binding.get("auth") or {},
+                                   str(tokens.get("accessToken") or ""))
+        self.runtime.hub.update_oauth(ident, {})
+        self.record("oauth.revoke", target=ident, detail={"providerRevoked": revoked})
+        return {"ok": True, "providerRevoked": revoked}
+
+    def handle_oauth_callback(self, query: Dict[str, list]) -> None:
+        """Where the browser lands after consent. Renders one small page."""
+        code = (query.get("code", [""])[0] or "").strip()
+        state = (query.get("state", [""])[0] or "").strip()
+        denied = (query.get("error", [""])[0] or "").strip()
+        pending = oauth_mod.take(state) if state else None
+        ident = (pending or {}).get("binding") or ""
+
+        if denied:
+            page = self._oauth_page("授权被拒绝", denied, bad=True)
+            self.record("oauth.granted", target=ident, result="error", error=denied)
+        elif pending is None:
+            page = self._oauth_page("这次授权无效", "state 不对或已经过期，回到面板重新点一次「连接」。",
+                                    bad=True)
+        elif not code:
+            page = self._oauth_page("没有拿到授权码", "授权服务器没有带回 code。", bad=True)
+        else:
+            binding = self.runtime.hub.binding(ident)
+            auth = (binding or {}).get("auth") or {}
+            try:
+                tokens = oauth_mod.exchange(auth, code, pending["redirect"],
+                                            pending["verifier"],
+                                            bool(pending.get("usePkce", True)))
+            except oauth_mod.OAuthError as exc:
+                self.record("oauth.granted", target=ident, result="error", error=str(exc))
+                page = self._oauth_page("授权失败", str(exc), bad=True)
+            else:
+                self.runtime.hub.update_oauth(ident, tokens)
+                self.record("oauth.granted", target=ident,
+                            detail={"scope": tokens.get("scope"),
+                                    "expiresIn": (tokens.get("expiresAt") or 0)})
+                label = (binding or {}).get("label") or ident
+                page = self._oauth_page("已授权", "「%s」拿到令牌了，可以关掉这个页面。" % label)
+
+        self.send_payload(200, page.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _oauth_page(self, title: str, message: str, bad: bool = False) -> str:
+        import html as _html
+
+        color = "#b42318" if bad else "#067647"
+        body = _html.escape(message)
+        head = _html.escape(title)
+        return (
+            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+            "<title>%s</title><style>"
+            "body{margin:0;min-height:100vh;display:grid;place-items:center;"
+            "font:14px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif;"
+            "background:#f6f7f9;color:#101828}"
+            ".card{background:#fff;border:1px solid #e4e7ec;border-radius:14px;"
+            "padding:28px 30px;max-width:420px;text-align:center;"
+            "box-shadow:0 8px 24px rgba(16,24,40,.06)}"
+            "h1{margin:0 0 8px;font-size:17px;color:%s}"
+            "p{margin:0;color:#475467}"
+            "</style></head><body><div class=\"card\"><h1>%s</h1><p>%s</p></div></body></html>"
+            % (head, color, head, body))
+
+    # ------------------------------------------------------------------- serve
+    def hub_serve_view(self) -> Dict[str, Any]:
+        return hub_mod.serve_state(self.runtime)
+
+    def hub_serve(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        self._hub_write_guard()
+        action = str(body.get("action") or "").strip()
+        if action not in ("on", "off"):
+            raise PanelError("action 只能是 on 或 off", code="bad_request", status=400)
+        try:
+            state = hub_mod.serve_apply(self.runtime, action == "on")
+        except hub_mod.UpstreamError as exc:
+            self.record("hub.serve", target=action, result="error", error=str(exc))
+            raise PanelError(str(exc), code="tailscale_error", status=502)
+        self.record("hub.serve", target=action,
+                    detail={"url": state.get("url") or "", "port": state.get("port")})
+        return {"ok": True, "serve": state}
+
     # --------------------------------------------------------------------- log
     def log_view(self, query: Dict[str, list]) -> Dict[str, Any]:
         try:
@@ -854,6 +972,15 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return self.send_login_page()
             return self.send_json(401, {"error": "需要面板访问口令", "code": "unauthorized"})
 
+        # OAuth lands here as a top-level browser navigation: no X-Panel header,
+        # no JSON, and it must work before the caller has any panel cookie. Local
+        # only — a LAN client has no business completing someone's consent.
+        if path == "/oauth/callback":
+            if not self.client_is_local():
+                self.send_json(403, {"error": "OAuth 回调只能在本机完成", "code": "forbidden"})
+                return
+            return self.handle_oauth_callback(query)
+
         # The window trades its one-time ?k= for a cookie; after that the token
         # never appears in a URL again.
         if path in ("/", "/index.html") and self.accept_shell_token(query):
@@ -895,6 +1022,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             "/api/ping": lambda: self.ping(query),
             "/api/mcp": self.mcp_view,
             "/api/hub": self.hub_view,
+            "/api/hub/serve": self.hub_serve_view,
             "/api/guard": self.guard_view,
             "/api/daemon": self.daemon_view,
             "/api/daemon/log": lambda: self.daemon_log(query),
@@ -937,7 +1065,8 @@ class BaseHandler(BaseHTTPRequestHandler):
         # possible from the page that turned it on.
         if path in ("/api/app/settings", "/api/app/key", "/api/app/restart",
                     "/api/mcp/token", "/api/hub/binding", "/api/hub/profile",
-                    "/api/hub/test", "/api/guard", "/api/guard/approve",
+                    "/api/hub/test", "/api/hub/serve", "/api/oauth/start",
+                    "/api/oauth/revoke", "/api/guard", "/api/guard/approve",
                     "/api/guard/deny", "/api/guard/test", "/api/daemon"):
             if not self.panel_write():
                 return
@@ -972,6 +1101,12 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return self.api(lambda: self.test_guard_model(body))
             if path == "/api/daemon":
                 return self.api(lambda: self.save_daemon(body))
+            if path == "/api/oauth/start":
+                return self.api(lambda: self.oauth_start(body))
+            if path == "/api/oauth/revoke":
+                return self.api(lambda: self.oauth_revoke(body))
+            if path == "/api/hub/serve":
+                return self.api(lambda: self.hub_serve(body))
             return self.api(lambda: self.audited("panel.key", self.rotate_panel_key))
 
         if not self.require_write():

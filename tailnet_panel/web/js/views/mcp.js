@@ -31,11 +31,13 @@ export async function render(root) {
 
 async function load(root) {
   try {
-    const [mcp, hub, daemon] = await Promise.all([
-      get("/api/mcp"), get("/api/hub"), get("/api/daemon").catch(() => null)]);
+    const [mcp, hub, daemon, serve] = await Promise.all([
+      get("/api/mcp"), get("/api/hub"), get("/api/daemon").catch(() => null),
+      get("/api/hub/serve").catch(() => null)]);
     S.mcp = mcp;
     S.hub = hub;
     S.daemon = daemon;
+    S.serve = serve;
   } catch (err) {
     root.innerHTML = `<div class="card"><div class="card-body">
       <div class="result-line bad">${icon("alert", 14)}
@@ -110,11 +112,17 @@ function paint(root) {
   if (root.querySelector("#daemonAutoOff")) {
     root.querySelector("#daemonAutoOff").addEventListener("click", () => daemonAction(root, "uninstall"));
   }
+  if (root.querySelector("#serveToggle")) {
+    root.querySelector("#serveToggle").addEventListener("click", () => toggleServe(root));
+  }
   if (root.querySelector("#daemonLog")) {
     root.querySelector("#daemonLog").addEventListener("click", () => daemonLog(root));
   }
   root.querySelectorAll("[data-test]").forEach((btn) => {
     btn.addEventListener("click", () => testBinding(root, btn));
+  });
+  root.querySelectorAll("[data-connect]").forEach((btn) => {
+    btn.addEventListener("click", () => connectOauth(root, btn.dataset.connect));
   });
   root.querySelectorAll("[data-edit-binding]").forEach((btn) => {
     btn.addEventListener("click", () => bindingForm(root, findBinding(btn.dataset.editBinding)));
@@ -169,18 +177,60 @@ function hubCard(hubView) {
         ${profiles.map((profile) => profileRow(profile, bindings)).join("")}` : ""}
 
       ${hubView.serveCommand ? `<div class="hub-sec">其他设备怎么连</div>
-        <div class="hint" style="margin-bottom:8px">这个面板只监听本机。在本机执行一次下面的命令，
-          它会得到一个真证书的 HTTPS 地址（不开端口，tailnet ACL 直接生效）：</div>
-        <pre class="code-block">${esc(hubView.serveCommand)}</pre>
-        <div class="hint" style="margin-top:8px">之后在别的设备上，把客户端指向
-          <span class="mono">https://${esc(hubView.tailnet)}/mcp/p/&lt;Profile&gt;</span>，
-          Bearer 令牌用这台机器签发的那个。</div>` : ""}
+        ${serveBlock(hubView)}` : ""}
 
       ${hubView.path ? `<div class="hint" style="margin-top:12px">
         存放位置：<span class="mono">${esc(hubView.path)}</span>
         · 凭据与面板配置文件同级，仅本机可读；不会通过任何接口返回明文</div>` : ""}
     </div>
   </div>`;
+}
+
+/* tailscale serve is the only exposure path: a real certificate, the tailnet ACL
+ * applies, and no port is opened to the LAN. The command used to be printed for
+ * the operator to paste; running it is one spawn, and the result is readable. */
+function serveBlock(hubView) {
+  const serve = S.serve || {};
+  const on = !!serve.on;
+  const unsupported = serve.supported === false;
+  return `
+    <div class="rowline">
+      <div class="grow"><div class="lb">
+        ${on ? `已暴露：<span class="mono">${esc(serve.url || "")}</span>`
+          : "还没有通过 tailnet 暴露"}</div>
+        <div class="dsc">${unsupported
+          ? "当前是演示数据，没有 tailscale 命令可以执行"
+          : "在本机把 443 反代到面板端口；证书由 Tailscale 签发，不开端口到局域网"}</div>
+      </div>
+      <span class="inline-form">
+        <span class="pill ${on ? "ok" : "outline"}">${on ? "已开启" : "未开启"}</span>
+        <button class="btn sm ${on ? "ghost" : "primary"}" id="serveToggle"
+          ${unsupported ? "disabled" : ""}>${on ? "关闭" : "一键暴露"}</button>
+      </span>
+    </div>
+    ${serve.error ? `<div class="hint" style="margin-top:8px">${esc(serve.error)}</div>` : ""}
+    <pre class="code-block" style="margin-top:10px">${esc(hubView.serveCommand)}</pre>
+    <div class="hint" style="margin-top:8px">之后在别的设备上，把客户端指向
+      <span class="mono">https://${esc(hubView.tailnet)}/mcp/p/&lt;Profile&gt;</span>，
+      Bearer 令牌用这台机器签发的那个。</div>`;
+}
+
+async function toggleServe(root) {
+  const on = !!(S.serve && S.serve.on);
+  const button = root.querySelector("#serveToggle");
+  if (button) {
+    button.disabled = true;
+    button.textContent = on ? "关闭中…" : "执行中…";
+  }
+  try {
+    const data = await post("/api/hub/serve", { action: on ? "off" : "on" });
+    S.serve = data.serve;
+    toast(on ? "已关闭 tailnet 暴露" : "已开启，地址在卡片里", "ok");
+    paint(root);
+  } catch (err) {
+    toast(err.hint || err.message, "bad");
+    if (button) { button.disabled = false; button.textContent = on ? "关闭" : "一键暴露"; }
+  }
 }
 
 function browserNote(hubView) {
@@ -280,9 +330,17 @@ async function daemonLog(root) {
 }
 
 function bindingRow(binding) {
-  const secret = binding.credentialSet
-    ? `<span class="mono">…${esc(binding.credentialTail)}</span>`
-    : `<span class="warn-text">没有凭据</span>`;
+  const oauthMode = binding.authType === "oauth";
+  const oauth = binding.oauth || {};
+  const secret = oauthMode
+    ? (oauth.connected
+      ? `<span class="pill ${oauth.expiresAt && oauth.expiresAt * 1000 < Date.now() ? "warn" : "ok"}"
+           style="font-size:10px">${oauth.expiresAt && oauth.expiresAt * 1000 < Date.now()
+             ? "令牌已过期" : "已授权"}</span>`
+      : `<span class="warn-text">还没授权</span>`)
+    : (binding.credentialSet
+      ? `<span class="mono">…${esc(binding.credentialTail)}</span>`
+      : `<span class="warn-text">没有凭据</span>`);
   return `<div class="rowline">
     <div class="grow">
       <div class="lb">${esc(binding.label)}
@@ -290,10 +348,14 @@ function bindingRow(binding) {
         <span class="pill outline" style="font-size:10px">${esc(binding.kind)}</span>
         ${binding.readonly ? `<span class="pill warn" style="font-size:10px">只读</span>` : ""}</div>
       <div class="dsc mono small muted-2">${esc(binding.url)}</div>
-      <div class="dsc small muted-2">凭据 ${secret}
+      <div class="dsc small muted-2">${oauthMode ? "OAuth" : "凭据"} ${secret}
+        ${oauthMode && oauth.scope ? ` · scope ${esc(oauth.scope)}` : ""}
         ${binding.toolsets && binding.toolsets.length ? ` · 工具集 ${esc(binding.toolsets.join(", "))}` : ""}</div>
     </div>
     <div class="acts">
+      ${oauthMode ? `<button class="btn ghost sm" data-connect="${esc(binding.id)}"
+        title="打开授权页，拿一个可刷新的令牌">
+        ${icon("key", 12)} ${oauth.connected ? "重新授权" : "连接"}</button>` : ""}
       <button class="btn ghost sm" data-test="${esc(binding.id)}" title="调一次上游的 tools/list">
         ${icon("play", 12)} 测试</button>
       <button class="btn ghost sm" data-edit-binding="${esc(binding.id)}">编辑</button>
@@ -367,11 +429,67 @@ export async function bindingForm(root, existing = null, options = {}) {
           value="${esc(existing ? existing.url : "")}">
       </div>
       <div class="field">
-        <label>凭据</label>
-        <input class="input mono" id="bSecret" type="password" autocomplete="new-password"
-          placeholder="${existing && existing.credentialSet ? "已保存，留空则不修改" : "粘贴令牌"}">
-        <div class="hint">只存在这台机器上，不会通过接口返回；请求上游时以
-          <span class="mono">Authorization: Bearer</span> 发出。</div>
+        <label>认证方式</label>
+        <select class="select" id="bAuth">
+          <option value="token" ${(existing && existing.authType === "oauth") ? "" : "selected"}>令牌 / PAT（长期有效）</option>
+          <option value="oauth" ${(existing && existing.authType === "oauth") ? "selected" : ""}>OAuth（可刷新、可撤销）</option>
+        </select>
+        <div class="hint">OAuth 的令牌会过期，中枢在用之前自动刷新；PAT 不会过期，但也收不回来。</div>
+      </div>
+
+      <div id="bTokenFields">
+        <div class="field">
+          <label>凭据</label>
+          <input class="input mono" id="bSecret" type="password" autocomplete="new-password"
+            placeholder="${existing && existing.credentialSet ? "已保存，留空则不修改" : "粘贴令牌"}">
+          <div class="hint">只存在这台机器上，不会通过接口返回；请求上游时以
+            <span class="mono">Authorization: Bearer</span> 发出。</div>
+        </div>
+      </div>
+
+      <div id="bOauthFields" hidden>
+        <div class="field">
+          <label>客户端预设</label>
+          <div class="inline-form">
+            <button class="btn sm ghost" type="button" data-oauth-preset="github">GitHub OAuth App</button>
+            <button class="btn sm ghost" type="button" data-oauth-preset="gitee">Gitee 第三方应用</button>
+          </div>
+          <div class="hint">只填地址和 scope，Client ID / Secret 还是要你自己建。</div>
+        </div>
+        <div class="field">
+          <label>授权地址</label>
+          <input class="input mono" id="bAuthorizeUrl" spellcheck="false"
+            value="${esc((existing && existing.auth && existing.auth.authorizeUrl) || "")}"
+            placeholder="https://github.com/login/oauth/authorize">
+        </div>
+        <div class="field">
+          <label>令牌地址</label>
+          <input class="input mono" id="bTokenUrl" spellcheck="false"
+            value="${esc((existing && existing.auth && existing.auth.tokenUrl) || "")}"
+            placeholder="https://github.com/login/oauth/access_token">
+        </div>
+        <div class="field">
+          <label>Client ID</label>
+          <input class="input mono" id="bClientId" spellcheck="false"
+            value="${esc((existing && existing.auth && existing.auth.clientId) || "")}">
+        </div>
+        <div class="field">
+          <label>Client Secret</label>
+          <input class="input mono" id="bClientSecret" type="password" autocomplete="new-password"
+            placeholder="${existing && existing.auth && existing.auth.hasSecret ? "已保存，留空则不修改" : "公共客户端可以留空"}">
+        </div>
+        <div class="field">
+          <label>Scope</label>
+          <input class="input mono" id="bScopes" spellcheck="false"
+            value="${esc((existing && existing.auth && existing.auth.scopes) || "")}"
+            placeholder="repo read:org">
+          <div class="hint">空格分隔。权限越窄越好——这也是 OAuth 比 PAT 值钱的地方。</div>
+        </div>
+        <label class="scope-pick" style="margin-top:2px">
+          <input type="checkbox" id="bPkce" ${!existing || !existing.auth || existing.auth.usePkce ? "checked" : ""}>
+          <span><b>PKCE</b>
+            <span class="dsc">公共客户端（没有 secret）必须开；GitHub 的 OAuth App 请关掉。</span></span>
+        </label>
       </div>
       <label class="scope-pick" style="margin-top:2px">
         <input type="checkbox" id="bReadonly" ${existing && existing.readonly ? "checked" : ""}>
@@ -407,6 +525,36 @@ export async function bindingForm(root, existing = null, options = {}) {
         host.querySelector("#bGitHubFields").hidden = kindSelect.value !== "github";
       };
       kindSelect.addEventListener("change", sync);
+
+      const authSelect = host.querySelector("#bAuth");
+      const tokenFields = host.querySelector("#bTokenFields");
+      const oauthFields = host.querySelector("#bOauthFields");
+      const syncAuth = () => {
+        const oauthMode = authSelect.value === "oauth";
+        tokenFields.hidden = oauthMode;
+        oauthFields.hidden = !oauthMode;
+      };
+      authSelect.addEventListener("change", syncAuth);
+      syncAuth();
+      host.querySelectorAll("[data-oauth-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const preset = btn.dataset.oauthPreset;
+          if (preset === "github") {
+            host.querySelector("#bAuthorizeUrl").value = "https://github.com/login/oauth/authorize";
+            host.querySelector("#bTokenUrl").value = "https://github.com/login/oauth/access_token";
+            host.querySelector("#bScopes").value = "repo read:org";
+            host.querySelector("#bPkce").checked = false;
+          } else {
+            host.querySelector("#bAuthorizeUrl").value = "https://gitee.com/oauth/authorize";
+            host.querySelector("#bTokenUrl").value = "https://gitee.com/oauth/token";
+            host.querySelector("#bScopes").value = "projects issues pull_requests";
+            host.querySelector("#bPkce").checked = false;
+          }
+          authSelect.value = "oauth";
+          syncAuth();
+        });
+      });
+
       if (!editing) {
         label.addEventListener("input", () => {
           ident.value = label.value.toLowerCase()
@@ -427,9 +575,27 @@ export async function bindingForm(root, existing = null, options = {}) {
         url: host.querySelector("#bUrl").value.trim(),
         readonly: host.querySelector("#bReadonly").checked,
       };
-      const secret = host.querySelector("#bSecret").value.trim();
-      // Omitting the key entirely is how "keep the stored one" is expressed.
-      if (secret || !editing) data.credential = secret;
+      const authKind = host.querySelector("#bAuth").value;
+      if (authKind === "oauth") {
+        data.auth = {
+          type: "oauth",
+          authorizeUrl: host.querySelector("#bAuthorizeUrl").value.trim(),
+          tokenUrl: host.querySelector("#bTokenUrl").value.trim(),
+          clientId: host.querySelector("#bClientId").value.trim(),
+          clientSecret: host.querySelector("#bClientSecret").value.trim(),
+          scopes: host.querySelector("#bScopes").value.trim(),
+          usePkce: host.querySelector("#bPkce").checked,
+        };
+        if (!data.auth.authorizeUrl || !data.auth.tokenUrl || !data.auth.clientId) {
+          toast("OAuth 需要授权地址、令牌地址和 Client ID", "bad");
+          return null;
+        }
+      } else {
+        data.auth = { type: "token" };
+        const secret = host.querySelector("#bSecret").value.trim();
+        // Omitting the key entirely is how "keep the stored one" is expressed.
+        if (secret || !editing) data.credential = secret;
+      }
       if (data.kind === "github") {
         data.toolsets = host.querySelector("#bToolsets").value;
         data.excludeTools = host.querySelector("#bExclude").value;
@@ -571,6 +737,18 @@ export function showTools(id, result) {
       ${more ? `<div class="hint" style="margin-top:8px">还有 ${more} 个未列出。</div>` : ""}`,
     actions: [{ label: "关闭", value: "close" }],
   });
+}
+
+async function connectOauth(root, id) {
+  try {
+    const data = await post("/api/oauth/start", { id });
+    // A new tab, not a redirect: the panel stays open so the operator can watch
+    // the row flip to 已授权 after consent.
+    window.open(data.url, "_blank", "noopener");
+    toast("已打开授权页；同意之后回到这里刷新", "ok");
+  } catch (err) {
+    toast(err.hint || err.message, "bad");
+  }
 }
 
 async function removeBinding(root, id) {

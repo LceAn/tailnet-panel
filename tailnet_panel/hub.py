@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import __version__
 from . import guard as guard_mod
 from .config import config_path, save_config
+from . import oauth
 from .errors import PanelError
 from .mcp import (INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
                   PROTOCOL_VERSION, SUPPORTED_PROTOCOLS, RpcError)
@@ -93,6 +94,80 @@ def default_url(kind: str) -> str:
         if item["id"] == kind:
             return item["url"]
     return ""
+
+
+# --------------------------------------------------------------- credentials
+#: A binding authenticates either with a stored token or with OAuth. The
+#: difference is not cosmetic: OAuth tokens expire, so every call has to be able
+#: to refresh one, and the refresh result has to reach the store or it is lost on
+#: the next request.
+AUTH_TYPES = ("token", "oauth")
+
+_REFRESHER = None
+
+
+def set_refresher(fn) -> None:
+    """Let the store persist a token that was refreshed during a call."""
+    global _REFRESHER
+    _REFRESHER = fn
+
+
+def clean_auth(raw: Any, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Keep the OAuth client config. The secret can stay unset on edit."""
+    raw = raw if isinstance(raw, dict) else {}
+    previous = previous or {}
+    kind = str(raw.get("type") or previous.get("type") or "token").lower()
+    secret = str(raw.get("clientSecret") or "")
+    return {
+        "type": kind if kind in AUTH_TYPES else "token",
+        "authorizeUrl": str(raw.get("authorizeUrl") or previous.get("authorizeUrl") or "")[:400],
+        "tokenUrl": str(raw.get("tokenUrl") or previous.get("tokenUrl") or "")[:400],
+        "clientId": str(raw.get("clientId") or previous.get("clientId") or "")[:200],
+        "clientSecret": secret or str(previous.get("clientSecret") or ""),
+        "scopes": str(raw.get("scopes") if raw.get("scopes") is not None
+                      else previous.get("scopes") or "")[:300],
+        "usePkce": bool(raw.get("usePkce", previous.get("usePkce", True))),
+    }
+
+
+def clean_tokens(raw: Any) -> Dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        "accessToken": str(raw.get("accessToken") or "")[:4000],
+        "refreshToken": str(raw.get("refreshToken") or "")[:4000],
+        "expiresAt": int(raw.get("expiresAt") or 0),
+        "scope": str(raw.get("scope") or "")[:300],
+        "tokenType": str(raw.get("tokenType") or "Bearer")[:40],
+        "updatedAt": int(raw.get("updatedAt") or 0),
+    }
+
+
+def auth_type(binding: Dict[str, Any]) -> str:
+    return str((binding.get("auth") or {}).get("type") or "token")
+
+
+def _access_token(binding: Dict[str, Any]) -> str:
+    """The bearer to send upstream, refreshing it first when it has expired."""
+    if auth_type(binding) != "oauth":
+        return str(binding.get("credential") or "")
+    auth = binding.get("auth") or {}
+    tokens = binding.get("oauth") or {}
+    if tokens.get("accessToken") and not oauth.expired(tokens):
+        return str(tokens["accessToken"])
+    if tokens.get("refreshToken"):
+        try:
+            fresh = oauth.refresh(auth, str(tokens["refreshToken"]), tokens)
+        except oauth.OAuthError as exc:
+            raise UpstreamError("OAuth 令牌刷新失败，请重新授权：%s" % exc)
+        binding["oauth"] = fresh
+        if _REFRESHER is not None:
+            _REFRESHER(binding)
+        return str(fresh["accessToken"])
+    if tokens.get("accessToken"):
+        # Expired and not refreshable: let the upstream say 401 instead of
+        # inventing a different error the operator cannot act on.
+        return str(tokens["accessToken"])
+    raise UpstreamError("这个账号还没完成 OAuth 授权")
 
 
 # ------------------------------------------------------------------ upstream
@@ -189,7 +264,7 @@ def upstream_headers(binding: Dict[str, Any]) -> Dict[str, str]:
         "Accept": "application/json, text/event-stream",
         "User-Agent": "tailnet-panel/%s" % __version__,
     }
-    credential = binding.get("credential") or ""
+    credential = _access_token(binding)
     if credential:
         headers["Authorization"] = "Bearer " + credential
     if binding.get("kind") == "github":
@@ -332,6 +407,8 @@ class HubStore:
                 "readonly": _flag(item.get("readonly")),
                 "toolsets": _list(item.get("toolsets")),
                 "excludeTools": _list(item.get("excludeTools")),
+                "auth": clean_auth(item.get("auth")),
+                "oauth": clean_tokens(item.get("oauth")),
             })
 
         known = {item["id"] for item in bindings}
@@ -402,6 +479,17 @@ class HubStore:
             # two accounts apart in a list.
             "credentialSet": bool(credential),
             "credentialTail": credential[-4:] if len(credential) >= 4 else "",
+            "authType": auth_type(item),
+            "auth": {
+                "type": auth_type(item),
+                "clientId": str((item.get("auth") or {}).get("clientId") or ""),
+                "authorizeUrl": str((item.get("auth") or {}).get("authorizeUrl") or ""),
+                "tokenUrl": str((item.get("auth") or {}).get("tokenUrl") or ""),
+                "scopes": str((item.get("auth") or {}).get("scopes") or ""),
+                "usePkce": bool((item.get("auth") or {}).get("usePkce", True)),
+                "hasSecret": bool((item.get("auth") or {}).get("clientSecret")),
+            },
+            "oauth": oauth.describe(item.get("oauth")),
         }
 
     # --------------------------------------------------------------- write
@@ -422,7 +510,7 @@ class HubStore:
             current = next((item for item in self._bindings if item["id"] == ident), None)
             entry = dict(current) if current else {
                 "id": ident, "credential": "", "toolsets": [], "excludeTools": [],
-                "readonly": False,
+                "readonly": False, "auth": clean_auth({}), "oauth": clean_tokens({}),
             }
             entry["kind"] = kind
             entry["label"] = label
@@ -438,6 +526,14 @@ class HubStore:
                 entry["toolsets"] = _list(body.get("toolsets"))
             if body.get("excludeTools") is not None:
                 entry["excludeTools"] = _list(body.get("excludeTools"))
+            if body.get("auth") is not None:
+                entry["auth"] = clean_auth(body.get("auth"), entry.get("auth"))
+            entry.setdefault("auth", clean_auth({}))
+            entry.setdefault("oauth", clean_tokens({}))
+            if auth_type(entry) != "oauth":
+                # Switching back to a token must not leave a live OAuth token
+                # lying in the file where nothing will ever revoke it.
+                entry["oauth"] = clean_tokens({})
             if current is None:
                 self._bindings.append(entry)
             else:
@@ -448,6 +544,16 @@ class HubStore:
             self._save()
             invalidate(entry)
             return self._public_binding(entry)
+
+    def update_oauth(self, binding_id: str, tokens: Dict[str, Any]) -> bool:
+        """Persist a freshly refreshed token. Called from a request thread."""
+        with self._lock:
+            for item in self._bindings:
+                if item["id"] == binding_id:
+                    item["oauth"] = clean_tokens(tokens)
+                    self._save()
+                    return True
+        return False
 
     def save_profile(self, body: Dict[str, Any]) -> Dict[str, Any]:
         label = _text(body.get("label"), MAX_LABEL)
@@ -874,3 +980,66 @@ def view(runtime: Any) -> Dict[str, Any]:
         "serveCommand": ("tailscale serve --bg --https=443 http://127.0.0.1:%d" % port
                          if name and port else ""),
     }
+
+
+# ---------------------------------------------------------------------- serve
+# ``tailscale serve`` is the only supported way to expose the hub: it terminates
+# TLS with a real certificate, injects the caller's identity, and never opens a
+# port to the LAN. The button here runs the same command the page used to only
+# print — one process spawn, no shell, no arguments built from user input.
+def _runner(runtime: Any):
+    return getattr(runtime.backend, "run", None)
+
+
+def serve_state(runtime: Any) -> Dict[str, Any]:
+    """What ``tailscale serve`` currently points at, if anything."""
+    name = _tailnet_name(runtime)
+    port = int(getattr(runtime, "running_port", 0) or 0)
+    state: Dict[str, Any] = {
+        "supported": _runner(runtime) is not None,
+        "tailnet": name,
+        "port": port,
+        "on": False,
+        "url": "",
+        "command": ("tailscale serve --bg --https=443 http://127.0.0.1:%d" % port
+                    if port else ""),
+        "raw": "",
+        "error": "",
+    }
+    if not state["supported"]:
+        return state
+    try:
+        result = _runner(runtime)(["serve", "status", "--json"], timeout=15.0)
+    except Exception as exc:  # noqa: BLE001 - a missing CLI is not a crash
+        state["error"] = str(exc)
+        return state
+    text = (getattr(result, "stdout", "") or "").strip()
+    state["raw"] = text[:4000]
+    if port and ("127.0.0.1:%d" % port) in text:
+        state["on"] = True
+    if state["on"] and name:
+        state["url"] = "https://%s" % name
+    return state
+
+
+def serve_apply(runtime: Any, on: bool) -> Dict[str, Any]:
+    """Turn the tailnet exposure on or off, then report the new state."""
+    runner = _runner(runtime)
+    if runner is None:
+        raise UpstreamError("演示数据没有 tailscale 命令可以执行")
+    port = int(getattr(runtime, "running_port", 0) or 0)
+    if on:
+        if not port:
+            raise UpstreamError("面板还没绑定端口，先启动服务再暴露")
+        args = ["serve", "--bg", "--https=443", "http://127.0.0.1:%d" % port]
+    else:
+        args = ["serve", "reset"]
+    try:
+        result = runner(args, timeout=30.0)
+    except Exception as exc:  # noqa: BLE001
+        raise UpstreamError("执行 tailscale 失败：%s" % exc)
+    code = int(getattr(result, "returncode", 0) or 0)
+    if code != 0:
+        message = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+        raise UpstreamError("tailscale 返回 %d：%s" % (code, message[:300] or "没有输出"))
+    return serve_state(runtime)

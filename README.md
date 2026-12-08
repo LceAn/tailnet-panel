@@ -421,11 +421,15 @@ The choices worth knowing about:
   and goes through the same atomic `0600` writer; the API returns "set + last four"
   and never the secret. Plaintext on disk is still plaintext — keyring and
   1Password references are 1.9.0.
-- **The hub does not change your system.** "其他设备怎么连" shows
-  `tailscale serve --bg --https=443 http://127.0.0.1:8724` and you run it once:
-  it mutates system state and may need elevation, which should not be a side
-  effect of opening a page. What you get is real-certificate HTTPS without
-  opening a port, with the tailnet ACL applying.
+- **A binding can use OAuth.** Pick OAuth, fill authorize/token URLs, client id,
+  optional secret and scopes, then 连接: consent happens in a new tab and the
+  callback lands on the panel's own port. Tokens refresh 90 seconds before they
+  expire and the result is written back to `hub.json`. Switching back to `token`
+  clears them, rather than leaving a live token nothing will revoke.
+- **Exposure is one click, on purpose.** 一键暴露 runs
+  `tailscale serve --bg --https=443 http://127.0.0.1:<port>`; 关闭 runs
+  `serve reset`. It mutates system state, so it is local-only and audited as
+  `hub.serve`. The command is still printed underneath for terminal people.
 - **A token is a key to one door.** A hub token cannot call the panel's own
   tools, and a panel token cannot open a profile; the error says which door the
   token belongs to.

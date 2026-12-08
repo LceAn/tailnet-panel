@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] — 2026-12-08
+
+Two things a hub needs before it can be left alone: credentials that expire on
+purpose, and an exposure path you can turn on without remembering a command.
+
+### Added
+
+* **Upstream OAuth 2.0** — authorization code with PKCE, a loopback redirect on
+  the panel's own port, and refresh before the call rather than after a 401. A
+  binding now chooses `token` or `oauth`; OAuth bindings carry
+  authorize/token URLs, client id, optional secret and scopes, with presets for
+  GitHub OAuth Apps and Gitee. Tokens are stored next to the credential
+  (`hub.json`, 0600) and never returned by any endpoint — the UI sees
+  `connected`, `expiresAt`, `scope` and the last four characters.
+  * `POST /api/oauth/start` mints the consent URL; state is generated here, kept
+    in memory for ten minutes, and consumed exactly once.
+  * `GET /oauth/callback` is a browser navigation, so it bypasses the JSON write
+    gate — but only from loopback, and it answers with a small HTML page rather
+    than JSON so a human can read the result.
+  * `POST /api/oauth/revoke` forgets the tokens and asks the provider to revoke
+    them when the provider documents an endpoint.
+  * Switching a binding back to `token` clears the OAuth tokens instead of
+    leaving a live token in a file nothing will refresh or revoke.
+* **一键暴露 (`tailscale serve`)** — the MCP page used to print the command and
+  ask you to paste it. It now runs it: `serve --bg --https=443` for this port, and
+  `serve reset` to take it down, with the current state (and the resulting
+  `https://<tailnet>` URL) shown in the card. Local-only and audited as
+  `hub.serve`; the command is still printed underneath for anyone who prefers a
+  terminal.
+
+### Notes
+
+* GitHub's and Gitee's *Remote MCP* endpoints still authenticate with a PAT.
+  OAuth here is for upstreams that speak standard authorization code — the
+  presets exist because those two providers are where people already have OAuth
+  apps, not because `api.githubcopilot.com` accepts them.
+* A refreshed token is written back through a callback registered by the store,
+  so the next request reuses it instead of refreshing again.
+
 ## [1.9.1] — 2026-12-08
 
 Two smaller things that were missing rather than wrong: the hub could hold a

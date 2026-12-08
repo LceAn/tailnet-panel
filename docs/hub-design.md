@@ -265,7 +265,7 @@ Cloudflare（Code Mode）都在解决的问题，我们迟早会遇到。
 | ~~**1.7.0**~~ ✅ 已发布 | **改成了：binding / profile / token 三张表 + `/mcp/p/<profile>`**；GitHub 多账号；两次收窄 | 先证明「一个上游、两个账号、两台设备」真的能跑通，再谈常驻 |
 | ~~**1.8.0**~~ ✅ 已发布 | **改成了：自动审计（规则 / 模型 / 人工审批）**，见 [`guard.md`](guard.md) | 常驻之前必须先能自己说「不」；没有审计的 7×24 中枢，只是凌晨三点删库的一个更好姿势 |
 | ~~**1.9.0**~~ ✅ 已发布 | **`paneld` 守护进程**（`daemon start/stop/status/install/logs`）+ 按用户的开机自启 + 「常驻运行」卡片；`tailscale serve` 一键按钮推到 1.10.0 | 有了可代理的上游、也有了能拒绝的闸门，常驻才开始有意义 |
-| **1.10.0** | 上游 OAuth（GitHub OAuth、Cloudflare）+ refresh；1Password 作为凭据引用源；`tailscale serve` 一键暴露 | OAuth 让「不用手工开 key」更彻底，但可以先跑 PAT |
+| ~~**1.10.0**~~ ✅ 已发布 | **上游 OAuth（授权码 + PKCE + 刷新）**、`tailscale serve` 一键暴露；1Password 引用源推到 1.11.0 | OAuth 让「不用手工开 key」更彻底，但可以先跑 PAT |
 | **1.11.0** | `hub_search_tools`；stdio 上游容器隔离（借 Docker MCP Gateway 的做法） | 工具多了才需要，早做是浪费 |
 
 原计划把 `paneld` 放在 1.7.0，实际实现时调换了顺序：没有上游可代理的时候，
