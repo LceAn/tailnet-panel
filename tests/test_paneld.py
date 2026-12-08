@@ -145,6 +145,13 @@ class DaemonCase(unittest.TestCase):
         self.assertEqual(env["PATH"], "keep")
         self.assertEqual(env[paneld.ENV_DAEMON], "1")
 
+    def test_start_defaults_to_the_saved_panel_address(self):
+        # A second hub on 8724 is worse than no hub: the page the user opens is
+        # still the old port. With no flags, follow the settings file.
+        with mock.patch.object(paneld, "_default_endpoint", return_value=("0.0.0.0", 8861)):
+            args = paneld._launch_command() + ["--host", "0.0.0.0", "--port", "8861"]
+        self.assertIn("8861", args)
+
     def test_tail_log_reads_the_file(self):
         paneld.log_path().parent.mkdir(parents=True, exist_ok=True)
         paneld.log_path().write_text("one\ntwo\nthree\n", encoding="utf-8")

@@ -227,17 +227,25 @@ def _child_env() -> Dict[str, str]:
     return env
 
 
-def start(host: str = "127.0.0.1", port: int = 0, *, wait: bool = True) -> Dict[str, Any]:
-    """Spawn a detached server. Returns the same shape as :func:`status`."""
+def start(host: str = "", port: int = 0, *, wait: bool = True) -> Dict[str, Any]:
+    """Spawn a detached server. Returns the same shape as :func:`status`.
+
+    With no arguments it follows the panel's own saved settings — that is the
+    address the user configured in the UI, and silently falling back to 8724
+    produced a second, empty-looking hub on a port nobody was looking at.
+    """
     current = status()
     if current["running"]:
         return {**current, "changed": False, "message": "守护进程已经在运行"}
 
+    saved_host, saved_port = _default_endpoint()
     if port <= 0:
-        port = int(read_state().get("port") or 0)
+        port = int(read_state().get("port") or 0) or saved_port
     if port <= 0:
         from .cli import DEFAULT_PORT
         port = DEFAULT_PORT
+    if not host:
+        host = saved_host or "127.0.0.1"
 
     target = log_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -569,11 +577,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.action == "start":
-        result = start(args.host or "127.0.0.1", args.port)
+        result = start(args.host or "", args.port)
     elif args.action == "stop":
         result = stop()
     elif args.action == "restart":
-        result = restart(args.host or "127.0.0.1", args.port)
+        result = restart(args.host or "", args.port)
     elif args.action == "install":
         result = install_autostart(args.host or None, args.port or None)
     elif args.action == "uninstall":

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.3] — 2026-12-08
+
+`daemon start` with no flags ignored the panel's own settings and bound 8724
+instead of the port configured in the UI — so "start the daemon" produced a
+second, empty-looking hub on a port nobody was opening.
+
+### Fixed
+
+* `daemon start` now follows the saved host and port (then the last recorded
+  port, then 8724). One command, the address you configured.
+* The launcher on the desktop does the same thing and then opens the browser.
+
 ## [1.10.2] — 2026-12-08
 
 The one-file build shipped without a working front end: `/api/health` answered,
