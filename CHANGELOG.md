@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.1] — 2026-12-09
+
+1.11.0 read the separation too literally: it made the browser read-only, so a
+device's key expiry or an ACL could not be changed from a browser tab at this
+machine either. The line is not read-versus-write, it is *operate* versus
+*reconfigure*.
+
+### Changed
+
+* Only 面板设置 is window-only now: `/api/app/settings`, `/api/app/key`,
+  `/api/app/restart`, `/api/daemon` answer `403 desktop_only` to a browser.
+  Device edits, policy saves, MCP tokens, hub accounts and audit approvals work
+  from any tab at this machine again.
+* The 「只读视图」 marker is gone — it was describing the wrong rule. A link to
+  `#/settings` from a browser explains itself with a toast and lands on 概览.
+
 ## [1.11.0] — 2026-12-08
 
 Two surfaces were being maintained as one. A browser tab could rewrite ACLs, mint

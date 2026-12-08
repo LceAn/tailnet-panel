@@ -257,6 +257,7 @@ class DesktopOnlyTests(WebCase):
         status, body = self.get("/api/app/caps")
         self.assertEqual(status, 200)
         self.assertFalse(body["desktop"], "no shell cookie means a browser")
+        self.assertFalse(body["panelSettings"])
 
         status, body = self.get("/api/app/caps", headers={"Cookie": "tp_shell=shell-secret"})
         self.assertTrue(body["desktop"])
@@ -268,11 +269,16 @@ class DesktopOnlyTests(WebCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["token"], "shell-secret")
 
-    def test_a_browser_cannot_write_anything(self):
-        status, body = self.post("/api/local/prefs", {"shieldsUp": True})
+    def test_a_browser_cannot_touch_the_panel_settings(self):
+        status, body = self.post("/api/app/settings", {"theme": "dark"})
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "desktop_only")
         self.assertIn("桌面", body["error"])
+
+    def test_everything_else_is_still_operable_from_a_browser(self):
+        # Device and tailnet work is ordinary operation, not reconfiguration.
+        status, body = self.post("/api/local/prefs", {"shieldsUp": True})
+        self.assertEqual(status, 200, body)
 
     def test_the_window_can(self):
         status, body = self.post("/api/app/settings", {"theme": "dark"},

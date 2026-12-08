@@ -114,12 +114,7 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
 
 /* ---------------------------------------------------------------- navigation */
 function paintSub(mod) {
-  const sub = document.getElementById("psub");
-  sub.innerHTML = mod.meta.subtitle ? mod.meta.subtitle() : "";
-  if (S.caps && !S.caps.desktop) {
-    sub.insertAdjacentHTML("beforeend",
-      ' <span class="pill outline" title="浏览器打开的面板只用于查看">只读视图</span>');
-  }
+  document.getElementById("psub").innerHTML = mod.meta.subtitle ? mod.meta.subtitle() : "";
 }
 
 function paintNav() {
@@ -515,8 +510,10 @@ boot().then(async () => {
     S.caps = { desktop: true, readonly: false };
   }
   const route = parseRoute();
-  if (!S.caps.desktop && route.id === "settings") {
-    document.getElementById("psub").innerHTML = "只读视图 · 修改请回到桌面窗口";
+  if (S.caps && !S.caps.panelSettings && route.id === "settings") {
+    // The page exists, the link is just not usable from here: the panel's own
+    // settings (address, key, web switch) are a window-only surface.
+    toast("面板设置只能在桌面窗口里改", "bad");
     return go("overview");
   }
   go(route.id, { deviceId: route.deviceId });

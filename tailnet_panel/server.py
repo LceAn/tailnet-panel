@@ -115,6 +115,10 @@ COOKIE_MAX_AGE = 30 * 24 * 3600  # a month; the key itself does not expire
 #: Names the desktop window's session, so 面板设置 can turn browser access off
 #: without also locking the window out of the server it is showing.
 COOKIE_SHELL = "tp_shell"
+#: The handful of endpoints that reconfigure the program itself. Everything else
+#: is tailnet work, which a browser at this machine may do.
+DESKTOP_ONLY_PATHS = ("/api/app/settings", "/api/app/key",
+                      "/api/app/restart", "/api/daemon")
 
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{3,45}$")
 
@@ -472,6 +476,7 @@ class BaseHandler(BaseHTTPRequestHandler):
             # A terminal-launched server has no window, so the browser *is* the
             # operator there. Only the desktop build has a second, weaker surface.
             "desktop": self.is_desktop_shell() or not self.runtime.desktop,
+            "panelSettings": self.is_desktop_shell() or not self.runtime.desktop,
             "readonly": bool(self.runtime.readonly),
             "version": __version__,
         }
@@ -1127,15 +1132,16 @@ class BaseHandler(BaseHTTPRequestHandler):
             return self.send_json(
                 403, {"error": "Web 访问已在「面板设置」里关闭", "code": "web_closed"})
 
-        # One rule for the whole surface: changes are made in the desktop window.
-        # The browser view is for looking — a shared link or a LAN tab must not be
-        # able to mint tokens, rewrite ACLs or retune the panel.
-        if (path.startswith("/api/") and self.runtime.desktop
+        # Only the panel's own settings are window-only. Everything else — a
+        # device's key expiry, an ACL, a token — is ordinary work and a browser
+        # tab at this machine can do it. The line is "reconfigure the program"
+        # versus "operate the tailnet", not "read" versus "write".
+        if (path in DESKTOP_ONLY_PATHS and self.runtime.desktop
                 and not self.is_desktop_shell()):
             return self.send_json(403, {
-                "error": "只读视图：这类修改请在桌面窗口里做",
+                "error": "面板设置只能在桌面窗口里改",
                 "code": "desktop_only",
-                "hint": "这个页面只是给你看一眼；修改请回到 Tailnet Panel 窗口。",
+                "hint": "设备、策略、令牌这些照常能改；动监听地址和口令请回到 Tailnet Panel 窗口。",
             })
 
         # Panel settings are handled before the tailnet write gate on purpose:
