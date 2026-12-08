@@ -283,6 +283,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         code = open_window(service.shell_url(), args)
+        if code is None:
+            # The window belongs to a browser that was already running with our
+            # profile: our Popen exited at once because Edge handed the URL to
+            # the existing process. Shutting the server down here would leave a
+            # perfectly good window showing "connection refused" — so keep
+            # serving until the operator closes the panel for real.
+            print("窗口交给了已有的浏览器进程，面板继续在 %s 提供服务" % url,
+                  file=sys.stderr)
+            try:
+                service.wait()
+            except KeyboardInterrupt:
+                pass
+            code = 0
     finally:
         service.stop()
         if daemon_mode:
@@ -333,6 +346,7 @@ def app_window(url: str, args: argparse.Namespace) -> int:
             return 0
 
     command = window_command(browser, url)
+    started_at = time.time()
     try:
         process = subprocess.Popen(command, close_fds=True)
     except OSError as exc:
@@ -340,12 +354,18 @@ def app_window(url: str, args: argparse.Namespace) -> int:
         webbrowser.open(url)
         return 0
 
-    # The dedicated profile means one window == one process: wait for it.
+    # The dedicated profile is supposed to mean one window == one process, but a
+    # second copy of the app reuses the same profile: Edge then hands the URL to
+    # the instance already running and exits immediately. Treat that instant exit
+    # as "delegated", not as "the user closed the window".
     try:
-        return process.wait()
+        code = process.wait()
     except KeyboardInterrupt:
         process.terminate()
         return 0
+    if time.time() - started_at < 2.0:
+        return None
+    return code
 
 
 if __name__ == "__main__":  # pragma: no cover - entry point

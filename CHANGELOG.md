@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] — 2026-12-08
+
+A window that says "connection refused" is worse than no window: it looks like the
+app is broken when the server simply left first.
+
+### Fixed
+
+* **A second launch no longer kills the first one's server.** Edge hands a URL to
+  the instance already holding our profile and exits at once, which the shell read
+  as "the user closed the window" — it then stopped the server, leaving a live
+  window pointed at a dead port. An exit within two seconds is now treated as
+  *delegated*: the panel keeps serving until it is really closed.
+* Same fix covers the case where the browser process is reaped by whatever
+  launched the app: the server no longer goes down with it.
+
 ## [1.10.0] — 2026-12-08
 
 Two things a hub needs before it can be left alone: credentials that expire on

@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tailnet_panel import appconfig, desktop
 from tailnet_panel.demo import DemoControlPlane, DemoTailscale
@@ -25,6 +26,31 @@ class WindowCommandTests(unittest.TestCase):
         profile = desktop.window_profile()
         self.assertTrue(profile.is_dir())
         self.assertEqual(profile.name, "window")
+
+    def test_a_delegated_window_keeps_the_server_alive(self):
+        # Second launch: Edge already holds our profile, so it takes the URL and
+        # our process exits at once. That must read as "delegated", not "closed" —
+        # otherwise the server shuts down under a perfectly good window.
+        process = mock.Mock()
+        process.wait.return_value = 0
+        args = mock.Mock(browser="browser.exe", shell="app")
+        with mock.patch.object(desktop, "find_browser", return_value="browser.exe"), \
+                mock.patch.object(desktop.subprocess, "Popen", return_value=process):
+            self.assertIsNone(desktop.app_window("http://127.0.0.1:1/", args))
+
+    def test_a_window_that_stayed_up_reports_its_exit_code(self):
+        process = mock.Mock()
+        process.wait.return_value = 0
+        args = mock.Mock(browser="browser.exe", shell="app")
+        clock = [0.0, 30.0]
+
+        def fake_time():
+            return clock.pop(0) if clock else 30.0
+
+        with mock.patch.object(desktop, "find_browser", return_value="browser.exe"), \
+                mock.patch.object(desktop.subprocess, "Popen", return_value=process), \
+                mock.patch.object(desktop.time, "time", side_effect=fake_time):
+            self.assertEqual(desktop.app_window("http://127.0.0.1:1/", args), 0)
 
     def test_find_browser_returns_a_real_file_or_nothing(self):
         found = desktop.find_browser()
