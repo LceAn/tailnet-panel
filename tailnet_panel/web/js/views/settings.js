@@ -34,7 +34,25 @@ const HOSTS = [
   ["0.0.0.0", "局域网", "同网段的设备也能访问，进入前必须输入口令"],
 ];
 
+/* Settings is four different questions, not one long scroll. The tab survives a
+ * repaint (save / refresh calls paint again) so changing the port does not throw
+ * you back to the account pane. */
+let activeTab = "account";
+
+function applyTab(root) {
+  root.querySelectorAll("#setTabs [data-tab]").forEach((btn) =>
+    btn.setAttribute("aria-selected", btn.dataset.tab === activeTab ? "true" : "false"));
+  root.querySelectorAll("[data-pane]").forEach((pane) => {
+    pane.hidden = pane.dataset.pane !== activeTab;
+  });
+}
+
 export async function render(root) {
+  // #/settings/access is a real address: it survives a reload and can be pasted
+  // to whoever needs to change one thing. Without it every link lands on 账户.
+  const deep = location.hash.match(/^#\/settings\/(account|access|look|about)\b/);
+  if (deep) activeTab = deep[1];
+
   root.innerHTML = `<div class="stack">
     <div class="toolbar">
       <span class="small muted-2" id="setState">读取配置…</span>
@@ -81,7 +99,14 @@ function paint(root) {
   const running = panel.running || { host: "?", port: 0 };
 
   body.innerHTML = `
-    <div class="grid-settings">
+    <div class="seg set-tabs" role="tablist" id="setTabs">
+      <button data-tab="account" aria-selected="true">账户</button>
+      <button data-tab="access" aria-selected="false">访问</button>
+      <button data-tab="look" aria-selected="false">外观</button>
+      <button data-tab="about" aria-selected="false">关于</button>
+    </div>
+
+    <div class="grid-settings" data-pane="account">
       <div class="card">
         <div class="card-head">
           <div class="grow"><h2>${icon("users", 14)} 账户</h2>
@@ -91,7 +116,9 @@ function paint(root) {
         </div>
         <div class="card-body" id="accountBody">${accountBody()}</div>
       </div>
+    </div>
 
+    <div class="grid-settings" data-pane="access" hidden>
       <div class="card">
         <div class="card-head">
           <div class="grow"><h2>${icon("globe", 14)} Web 访问</h2>
@@ -231,6 +258,9 @@ function paint(root) {
         </div>
       </div>
 
+    </div>
+
+    <div class="grid-settings" data-pane="look" hidden>
       <div class="card">
         <div class="card-head">
           <div class="grow"><h2>${icon("moon", 14)} 外观</h2>
@@ -249,6 +279,9 @@ function paint(root) {
         </div>
       </div>
 
+    </div>
+
+    <div class="grid-settings" data-pane="about" hidden>
       <div class="card">
         <div class="card-head">
           <div class="grow"><h2>${icon("info", 14)} 关于</h2>
@@ -282,6 +315,7 @@ function paint(root) {
     </div>`;
 
   bind(root);
+  applyTab(root);
   setDirty(root, false);
 }
 
@@ -418,6 +452,14 @@ function hostHint(host) {
 }
 
 function bind(root) {
+  root.querySelectorAll("#setTabs [data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeTab = btn.dataset.tab;
+      applyTab(root);
+      history.replaceState(null, "", "#/settings/" + activeTab);
+    });
+  });
+
   const hostSel = root.querySelector("#setHost");
   const lanWarn = root.querySelector("#lanWarn");
   const hint = root.querySelector("#setHostHint");

@@ -264,6 +264,20 @@
 
 .tabpane[hidden] { display: none; }
 
+/* Four questions, four panes: a segmented control reads as a sub-page nav and
+   keeps the settings page from being one long scroll of unrelated cards. */
+.set-tabs { margin-bottom: 14px; max-width: 460px; }
+
+/* Tool names differ in length, so a fixed grid beats a wrapped sentence. */
+.toolgrid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 0 16px; max-height: 46vh; overflow: auto;
+}
+.toolgrid span {
+  font-size: 11.5px; padding: 5px 0; border-bottom: 1px solid var(--border-soft);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
 .result-line {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 10px; border-radius: 8px; font-size: 11.5px;

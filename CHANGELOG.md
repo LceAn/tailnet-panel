@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] — 2026-12-08
+
+Two smaller things that were missing rather than wrong: the hub could hold a
+GitHub credential but had nowhere to look at it, and 面板设置 had grown into one
+long scroll with six unrelated cards on it.
+
+### Added
+
+* **Gitee as a hub account kind.** `https://api.gitee.com/mcp`, a personal access
+  token in `Authorization: Bearer`, exactly the shape GitHub uses. Deliberately no
+  `X-MCP-*` narrowing headers: Gitee's Remote MCP does not document them, and
+  sending a header the upstream ignores is worse than not sending it — the
+  「只读」 switch still blocks write tools locally, it just cannot narrow the
+  credential itself. The form says so.
+* **代码托管 page** (接入 group, above MCP). Accounts grouped by provider, one row
+  each: label, id, endpoint host, whether a credential is stored, and which
+  Profiles use it. 测试 now opens the **list of tool names** instead of a toast
+  with a number — the names are the thing you read when deciding a token is too
+  wide. Add / edit / delete per provider, with the token page linked.
+
+### Changed
+
+* **面板设置 split into four sub-pages**: 账户 / 访问 / 外观 / 关于, with real
+  addresses (`#/settings/access`). 访问 holds Web 访问, 监听 and 访问控制 — the
+  three cards you touch together when exposing the panel. The tab survives a
+  repaint, so saving the port no longer throws you back to the first pane.
+* Hash routing keeps a deeper path instead of flattening it to the view id. Both
+  `#/settings/access` and the existing `#/devices/dev=…` links depend on that.
+* `bindingForm` is exported and takes a preset kind + reload callback, so the new
+  page reuses one form instead of a second copy that drifts.
+
 ## [1.9.0] — 2026-12-08
 
 The hub could already be reached at 3am — as long as a window was open. That is

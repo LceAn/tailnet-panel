@@ -35,3 +35,6 @@ desktop.ini
 .idea/
 .vscode/
 *.swp
+
+# agent workspace state (per machine, not source)
+.workbuddy/

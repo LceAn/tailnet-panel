@@ -13,12 +13,13 @@ import * as account from "./views/account.js";
 import * as local from "./views/local.js";
 import * as settings from "./views/settings.js";
 import * as mcpView from "./views/mcp.js";
+import * as reposView from "./views/repos.js";
 import * as guardView from "./views/guard.js";
 import * as logs from "./views/logs.js";
 import * as about from "./views/about.js";
 
 const VIEWS = { overview, devices, network, policy, account, local, settings,
-  mcp: mcpView, guard: guardView, logs, about };
+  repos: reposView, mcp: mcpView, guard: guardView, logs, about };
 
 /* Ten pages in one flat list read as a pile. They are four kinds of thing:
    what the tailnet looks like, how other software gets in, and how this
@@ -35,6 +36,7 @@ const NAV_GROUPS = [
     { id: "account", label: "账户", icon: "users" },
   ] },
   { id: "access", label: "接入", items: [
+    { id: "repos", label: "代码托管", icon: "route" },
     { id: "mcp", label: "MCP", icon: "code" },
   ] },
   { id: "safety", label: "安全", items: [
@@ -71,7 +73,10 @@ async function go(id, { filter = null, deviceId = "" } = {}) {
   if (!VIEWS[id]) id = "overview";
   S.view = id;
   if (filter) S.filter = filter;
-  if (location.hash !== "#/" + id) history.replaceState(null, "", "#/" + id);
+  // Keep a deeper address ("#/settings/access", "#/devices/dev=…") instead of
+  // flattening it to the view id: the view may use the tail itself, and rewriting
+  // here would destroy the deep link before the view ever sees it.
+  if (!location.hash.startsWith("#/" + id)) history.replaceState(null, "", "#/" + id);
 
   const mod = VIEWS[id];
   const root = viewEl();

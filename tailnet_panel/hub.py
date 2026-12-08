@@ -71,6 +71,11 @@ KINDS: Tuple[Dict[str, Any], ...] = (
      "url": "https://mcp.cloudflare.com/mcp",
      "credentialHint": "Cloudflare API Token",
      "note": "按 zone 授权；写入权限请单独发一个 token"},
+    {"id": "gitee", "label": "Gitee",
+     "url": "https://api.gitee.com/mcp",
+     "credentialHint": "Gitee 私人令牌（设置 → 私人令牌），按需勾选 projects / issues / pull_requests",
+     "note": "官方 Remote MCP，凭据走 Authorization: Bearer；"
+             "没有服务端只读头，所以「只读」由中枢在本地拦写工具"},
     {"id": "generic", "label": "其他 MCP 服务",
      "url": "",
      "credentialHint": "上游要求的 Bearer 令牌，没有就留空",

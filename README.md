@@ -39,9 +39,9 @@ result is a page you keep open, not an app you launch.
 
 ## What you get
 
-Eleven views, five groups. The sidebar is no longer one flat column: 概览 sits on
+Twelve views, five groups. The sidebar is no longer one flat column: 概览 sits on
 its own, then **tailnet** (devices, network, policy, account), **接入 / access**
-(MCP), **安全 / safety** (audit, log) and **本机 / this machine** (this machine,
+(code hosting, MCP), **安全 / safety** (audit, log) and **本机 / this machine** (this machine,
 panel settings, about). Grouping is only classification — 访问策略 still
 disappears without a token.
 
@@ -53,6 +53,7 @@ disappears without a token.
 | **访问策略 / Policy** | yes | HuJSON editor with syntax highlighting, gutter and soft wrap; 校验 dry-run, 模拟 (`/acl/preview`) that names the rule lines that match and jumps to them, a live structure outline, and rule snippets |
 | **账户 / Account** | yes | Members, auth keys (create/revoke), tailnet settings (approvals, auto-update, HTTPS, flow logs, key duration), webhooks. The API token itself is configured in **面板设置** — it is panel configuration, not tailnet content |
 | **本机设置 / This machine** | no | Connect/disconnect, exit node picker, advertise subnet routes, accept routes, accept Tailscale DNS, ShieldsUp, exit-node LAN access, auto-update, `whois` lookup |
+| **代码托管 / Code hosting** | no | GitHub and Gitee accounts in one place: label, endpoint, whether a credential is stored, which profiles use it. 测试 lists the **tool names** the account actually exposes rather than a count. Add, edit and delete per provider |
 | **MCP** | no | Three things: the **hub** (front other MCP servers, keep their credentials on this machine, group them into profiles, split them by account), **常驻运行** (`paneld`: the hub survives the window, optional autostart), and the panel's own MCP server (mint scoped tokens, copy a client config) — the Tailscale API key never leaves this machine |
 | **审计 / Audit** | no | The verdict for every MCP call: rules (offline), an optional audit model (OpenAI-compatible), and a **queue of calls waiting for you** (approve to execute, the id fetches the result). Four levels: allow / notice / review / deny, plus shadow mode and three custom glob lists |
 | **日志 / Log** | no | Every write, login and MCP call: time, source, action, target, result, duration, IP; filter (including **audit**), search, clear; persisted to `operations.log` |
@@ -396,7 +397,7 @@ Three objects, and no more:
 | **profile** | a set of bindings plus a read-only switch | a client connects to a profile, never to an account |
 | **token** | a `tnpmcp_…` bound to one profile | one per device, so losing one costs a revocation |
 
-1. MCP page → 添加账号: pick a kind (GitHub / Cloudflare / generic), an id
+1. 代码托管 page → 添加账号: pick a kind (GitHub / Gitee / Cloudflare / generic), an id
    (`gh-work`), paste the PAT. 测试 calls the real `tools/list` — if it does not
    pass, nothing else will.
 2. 新建 Profile: tick the accounts that belong together, e.g. `gh-work` and

@@ -146,6 +146,27 @@ class HeaderTests(unittest.TestCase):
         self.assertNotIn("X-MCP-Toolsets", headers)
         self.assertNotIn("X-MCP-Readonly", headers)
 
+    def test_gitee_gets_the_token_and_no_github_headers(self):
+        # Gitee's Remote MCP documents only the bearer token; sending X-MCP-*
+        # there would be pretending a narrowing the upstream never agreed to.
+        headers = hub.upstream_headers({"kind": "gitee", "credential": "gt_x",
+                                        "readonly": True, "toolsets": ["projects"]})
+        self.assertEqual(headers["Authorization"], "Bearer gt_x")
+        self.assertNotIn("X-MCP-Readonly", headers)
+        self.assertNotIn("X-MCP-Toolsets", headers)
+
+
+# --------------------------------------------------------------------- kinds
+class KindTests(unittest.TestCase):
+    def test_gitee_is_offered_with_its_remote_endpoint(self):
+        ids = [kind["id"] for kind in hub.KINDS]
+        self.assertIn("gitee", ids)
+        self.assertEqual(hub.default_url("gitee"), "https://api.gitee.com/mcp")
+
+    def test_every_kind_can_explain_its_credential(self):
+        for kind in hub.KINDS:
+            self.assertTrue(kind["credentialHint"], kind["id"])
+
 
 # ------------------------------------------------------------------- catalog
 class CatalogTests(unittest.TestCase):

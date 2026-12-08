@@ -330,10 +330,11 @@ function profileRow(profile, bindings) {
 const findBinding = (id) => (S.hub.bindings || []).find((item) => item.id === id);
 const findProfile = (id) => (S.hub.profiles || []).find((item) => item.id === id);
 
-async function bindingForm(root, existing) {
+export async function bindingForm(root, existing = null, options = {}) {
+  const { reload = load, kind: preset = null } = options;
   const kinds = S.hub.kinds || [];
   const editing = Boolean(existing);
-  const kind = existing ? existing.kind : (kinds[0] ? kinds[0].id : "generic");
+  const kind = existing ? existing.kind : (preset || (kinds[0] ? kinds[0].id : "generic"));
 
   const payload = await formModal({
     title: editing ? "编辑账号" : "添加账号",
@@ -444,7 +445,7 @@ async function bindingForm(root, existing) {
   try {
     await post("/api/hub/binding", payload);
     toast(editing ? "已保存" : "账号已添加", "ok");
-    await load(root);
+    await reload(root);
   } catch (err) {
     toast(err.message, "bad");
   }
@@ -542,6 +543,7 @@ async function testBinding(root, button) {
   try {
     const result = await post("/api/hub/test?id=" + encodeURIComponent(id), {});
     toast(`连上了，${result.count} 个工具 · ${result.ms} ms`, "ok");
+    showTools(id, result);
   } catch (err) {
     // The upstream's own words matter here: "401" and "404" send you to
     // different places, and the panel cannot guess which one it is.
@@ -550,6 +552,25 @@ async function testBinding(root, button) {
     button.disabled = false;
     button.innerHTML = original;
   }
+}
+
+/* The account row says how many tools, which is a number, not information. This
+ * is the list an operator actually reads when deciding whether a token is too
+ * wide: the names are what the agent will be able to call. */
+export function showTools(id, result) {
+  const binding = findBinding(id) || {};
+  const names = result.tools || [];
+  const more = Math.max(0, (result.count || 0) - names.length);
+  modal({
+    title: `${binding.label || id} 的工具`,
+    body: `<div class="hint" style="margin-bottom:10px">
+        上游这次返回 ${result.count} 个工具，用时 ${result.ms} ms。
+        同一个 Profile 里有两个以上账号时，客户端看到的是
+        <span class="mono">${esc(binding.id || id)}__工具名</span>。</div>
+      <div class="toolgrid">${names.map((name) => `<span class="mono">${esc(name)}</span>`).join("")}</div>
+      ${more ? `<div class="hint" style="margin-top:8px">还有 ${more} 个未列出。</div>` : ""}`,
+    actions: [{ label: "关闭", value: "close" }],
+  });
 }
 
 async function removeBinding(root, id) {
