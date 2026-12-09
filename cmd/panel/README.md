@@ -16,13 +16,21 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o "dist/TailnetPanel-go.exe" 
 | 一个进程（无 bootloader、无解包） | ✅ Task Manager 里只有一条 |
 | 窗口（Edge app 模式，独立 profile） | ✅ 与 Python 版同样的启动参数 |
 | 服务启动耗时 | ✅ 约 1 ms 进入监听 |
-| `tailscale status --json` | ✅ 约 200–300 ms，带 15 s 缓存 |
-| `/api/health` `/api/app/caps` `/api/app/shell-token` `/api/tailscale` | ✅ |
-| 页面 | 一张自检页（服务端渲染数字），不是产品 UI |
+| `tailscale status --json` | ✅ 约 150–300 ms，5 s 缓存 + 失败回退上次快照 |
+| `/api/health` `/api/app/caps` `/api/app/shell-token` `/api/status` `/api/netcheck` | ✅ |
+| 页面 | ✅ **真前端**（内嵌同一份 SPA）：概览、设备、网络 |
+| 其余 `/api/*` | 501 `not_implemented`，不假装成功 |
+
+## 它现在能看的
+
+- **概览**：15 台设备、在线/直连/中继统计、本机卡片、netcheck（UDP/IPv4/IPv6/DERP 延迟）
+- **设备**：列表、搜索、在线与直连状态、密钥到期、最后在线
+- **网络**：netcheck 解析结果（与 Python 版同一套字段名）
 
 ## 它不做什么（故意的）
 
 设备编辑、ACL、密钥过期、MCP 中枢、审计、guard、设置页——都还在 Python 版里。
+写操作一律 501，`caps` 也声明 `desktop:false`，所以侧栏不会显示「面板设置」。
 `TailnetPanel.exe`（Python + Edge 窗口）仍是唯一可用的产品，Go 版在端口 8899 上另起，
 两者互不干扰（`Local\TailnetPanelGo` 与 `Local\TailnetPanelWindow` 是两个互斥量）。
 
@@ -35,6 +43,5 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o "dist/TailnetPanel-go.exe" 
 
 ## 下一块
 
-按 `docs/` 里的迁移顺序：只读主链路（status/devices/netcheck）→ 写操作
-（prefs/路由/ACL）→ 中枢（hub/token/audit）。每一块过测试才替换，Python 版在旁边
-继续可用。
+写操作（prefs / 路由 / ACL）→ 中枢（hub/token/audit）。每一块过测试才替换，
+Python 版在旁边继续可用。
