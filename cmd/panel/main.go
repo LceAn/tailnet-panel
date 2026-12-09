@@ -48,6 +48,8 @@ type app struct {
 	snapshot cached
 	netcheck cached
 	audit    *auditLog
+	hub      *hubStore
+	tokens   *tokenStore
 }
 
 // cached keeps one JSON body for a short while. The CLI is the slowest thing in
@@ -132,6 +134,8 @@ func (a *app) logf(format string, args ...any) {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", a.api)
+	mux.HandleFunc("/mcp", a.mcpEndpoint)
+	mux.HandleFunc("/mcp/", a.mcpEndpoint)
 	mux.Handle("/", http.FileServer(http.FS(webui.FS())))
 	return mux
 }
@@ -191,6 +195,16 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, a.cpAccount())
+	case "/api/hub":
+		writeJSON(w, 200, a.hubView())
+	case "/api/hub/serve":
+		a.hubServe(w, r)
+	case "/api/mcp":
+		writeJSON(w, 200, a.mcpView())
+	case "/api/mcp/token":
+		a.mcpToken(w, r)
+	case "/api/hub/binding", "/api/hub/profile", "/api/hub/test":
+		a.hubAPI(w, r)
 	case "/api/app/about":
 		writeJSON(w, 200, map[string]any{
 			"version": version, "python": "go " + goVersion(), "platform": "windows",
@@ -397,7 +411,7 @@ func main() {
 	}
 
 	a := &app{started: started, port: *port, host: *host, tailscale: findTailscale(),
-		token: newToken(), audit: newAudit()}
+		token: newToken(), audit: newAudit(), hub: newHub(), tokens: newTokens()}
 	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", *host, *port))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "端口被占用或无法监听：%v\n", err)
