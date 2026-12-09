@@ -23,7 +23,9 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o "dist/TailnetPanel-go.exe" 
 | `/api/local/whois` | ✅ |
 | `/api/log`（读/删） | ✅ 自己的 `audit-go.jsonl` |
 | `/api/app/about` | ✅ |
-| 账户 / 代码托管 / MCP / 审计(guard) / 面板设置 | ⛔ 501 `not_implemented` |
+| `/api/cp/*`（设备授权/密钥/路由、ACL、DNS、用户、设置、webhook） | ✅ 与 Python 同一套请求与错误语义 |
+| `/api/account`（读/写令牌） | ✅ 写入前先验证能列设备 |
+| 代码托管（MCP hub）/ 审计(guard) / 面板设置 | ⛔ 501 `not_implemented` |
 
 ## 它现在能看的
 

@@ -174,6 +174,23 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		}
 		entries := a.audit.read(limit)
 		writeJSON(w, 200, map[string]any{"entries": entries, "total": len(entries)})
+	case "/api/account":
+		if r.Method == http.MethodPost {
+			body, err := readJSONBody(r)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"error": "请求体不是 JSON", "code": "bad_request"})
+				return
+			}
+			result, err := a.installToken(text(body["token"]), text(body["tailnet"]))
+			if err != nil {
+				writeCPError(w, err)
+				return
+			}
+			a.audit.record("account.token", "API 令牌", "ok", "", nil)
+			writeJSON(w, 200, result)
+			return
+		}
+		writeJSON(w, 200, a.cpAccount())
 	case "/api/app/about":
 		writeJSON(w, 200, map[string]any{
 			"version": version, "python": "go " + goVersion(), "platform": "windows",
@@ -187,11 +204,6 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		a.status(w)
 	case "/api/netcheck":
 		a.netcheckView(w)
-	case "/api/account":
-		writeJSON(w, 200, map[string]any{
-			"configured": false, "tail": []any{}, "tailnet": "", "demo": false,
-			"readonly": true, "configPath": "",
-		})
 	case "/api/app/caps":
 		// This engine is read-only by construction: there is no window surface to
 		// change settings from, so the page hides 面板设置 instead of offering a
@@ -205,6 +217,10 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"token": a.token})
+	case "/api/cp/devices", "/api/cp/device", "/api/cp/acl", "/api/cp/acl/validate",
+		"/api/cp/acl/preview", "/api/cp/keys", "/api/cp/dns", "/api/cp/users",
+		"/api/cp/settings", "/api/cp/webhooks":
+		a.cpAPI(w, r)
 	case "/api/app/update":
 		writeJSON(w, 200, map[string]any{
 			"ok": false, "disabled": true, "current": version,
