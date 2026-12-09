@@ -19,7 +19,11 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o "dist/TailnetPanel-go.exe" 
 | `tailscale status --json` | ✅ 约 150–300 ms，5 s 缓存 + 失败回退上次快照 |
 | `/api/health` `/api/app/caps` `/api/app/shell-token` `/api/status` `/api/netcheck` | ✅ |
 | 页面 | ✅ **真前端**（内嵌同一份 SPA）：概览、设备、网络 |
-| 其余 `/api/*` | 501 `not_implemented`，不假装成功 |
+| `/api/local/prefs`（读/写） | ✅ 与 Python 同一套 CLI 标志与校验 |
+| `/api/local/whois` | ✅ |
+| `/api/log`（读/删） | ✅ 自己的 `audit-go.jsonl` |
+| `/api/app/about` | ✅ |
+| 账户 / 代码托管 / MCP / 审计(guard) / 面板设置 | ⛔ 501 `not_implemented` |
 
 ## 它现在能看的
 

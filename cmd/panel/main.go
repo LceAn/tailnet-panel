@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -46,6 +47,7 @@ type app struct {
 
 	snapshot cached
 	netcheck cached
+	audit    *auditLog
 }
 
 // cached keeps one JSON body for a short while. The CLI is the slowest thing in
@@ -99,6 +101,23 @@ func (a *app) cli(args ...string) ([]byte, error) {
 	return out, err
 }
 
+// cliRetry exists because tailscaled occasionally refuses a command for a
+// second or two while its backend reconfigures — it exits 5 with nothing on
+// either stream, which is not the same thing as "Tailscale is down".
+func (a *app) cliRetry(args ...string) ([]byte, error) {
+	var out []byte
+	var err error
+	for _, wait := range []time.Duration{0, 250 * time.Millisecond, 700 * time.Millisecond} {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		if out, err = a.cli(args...); err == nil {
+			return out, nil
+		}
+	}
+	return out, err
+}
+
 func (a *app) logf(format string, args ...any) {
 	dir := filepath.Join(os.Getenv("APPDATA"), "TailnetPanel")
 	os.MkdirAll(dir, 0o755)
@@ -119,6 +138,49 @@ func (a *app) routes() http.Handler {
 
 func (a *app) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/local/prefs":
+		if r.Method == http.MethodPost {
+			a.writePrefs(w, r)
+			return
+		}
+		value, err := a.prefs()
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "读取本机偏好失败", "code": "prefs_failed",
+				"hint": err.Error()})
+			return
+		}
+		writeJSON(w, 200, value)
+	case "/api/local/whois":
+		ip := r.URL.Query().Get("ip")
+		if ip == "" {
+			writeJSON(w, 400, map[string]any{"error": "缺少 ip 参数", "code": "bad_request"})
+			return
+		}
+		value, err := a.whois(ip)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "whois 失败", "code": "whois_failed"})
+			return
+		}
+		writeJSON(w, 200, value)
+	case "/api/log":
+		if r.Method == http.MethodDelete {
+			a.audit.clear()
+			writeJSON(w, 200, map[string]any{"ok": true})
+			return
+		}
+		limit := 200
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			fmt.Sscanf(raw, "%d", &limit)
+		}
+		entries := a.audit.read(limit)
+		writeJSON(w, 200, map[string]any{"entries": entries, "total": len(entries)})
+	case "/api/app/about":
+		writeJSON(w, 200, map[string]any{
+			"version": version, "python": "go " + goVersion(), "platform": "windows",
+			"engine": "go", "assets": 26,
+			"tailscale":  map[string]any{"exe": a.tailscale, "version": a.tsVersion},
+			"configPath": appDataPath("panel.json"),
+		})
 	case "/api/health":
 		a.health(w)
 	case "/api/status":
@@ -184,16 +246,7 @@ func (a *app) status(w http.ResponseWriter) {
 	// exits 5 with nothing on either stream while its backend reconfigures). That
 	// is not "Tailscale is down", so: retry a few times, and if it still refuses,
 	// show the last good document rather than an error page.
-	var raw []byte
-	var err error
-	for _, wait := range []time.Duration{0, 250 * time.Millisecond, 700 * time.Millisecond} {
-		if wait > 0 {
-			time.Sleep(wait)
-		}
-		if raw, err = a.cli("status", "--json"); err == nil {
-			break
-		}
-	}
+	raw, err := a.cliRetry("status", "--json")
 	if err != nil {
 		if a.snapshot.body != nil {
 			w.Header().Set("X-Panel-Stale", "1")
@@ -223,7 +276,7 @@ func (a *app) netcheckView(w http.ResponseWriter) {
 		writeRaw(w, a.netcheck.code, a.netcheck.body)
 		return
 	}
-	raw, err := a.cli("netcheck")
+	raw, err := a.cliRetry("netcheck")
 	if err != nil {
 		body, _ := json.Marshal(map[string]any{
 			"error": "netcheck 失败", "code": "netcheck_failed", "hint": "确认 Tailscale 正在运行。",
@@ -234,6 +287,42 @@ func (a *app) netcheckView(w http.ResponseWriter) {
 	body, _ := json.Marshal(parseNetcheck(string(raw)))
 	a.netcheck = cached{at: time.Now(), code: 200, body: body}
 	writeRaw(w, 200, body)
+}
+
+func (a *app) writePrefs(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Panel") != "1" {
+		writeJSON(w, 403, map[string]any{"error": "缺少 X-Panel 请求头", "code": "missing_header"})
+		return
+	}
+	var patch map[string]any
+	body := make([]byte, 0, 4096)
+	limited := http.MaxBytesReader(w, r.Body, 2<<20)
+	buffer := make([]byte, 4096)
+	for {
+		n, err := limited.Read(buffer)
+		body = append(body, buffer[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	if err := json.Unmarshal(body, &patch); err != nil {
+		writeJSON(w, 400, map[string]any{"error": "请求体不是 JSON", "code": "bad_request"})
+		return
+	}
+	value, err := a.setPrefs(patch)
+	if err != nil {
+		a.audit.record("local.prefs", "本机偏好", "error", err.Error(), patch)
+		writeJSON(w, 400, map[string]any{"error": err.Error(), "code": "bad_request"})
+		return
+	}
+	a.audit.record("local.prefs", "本机偏好", "ok", "", patch)
+	writeJSON(w, 200, value)
+}
+
+func goVersion() string { return runtime.Version() }
+
+func appDataPath(name string) string {
+	return filepath.Join(os.Getenv("APPDATA"), "TailnetPanel", name)
 }
 
 func writeJSON(w http.ResponseWriter, code int, payload any) {
@@ -291,7 +380,8 @@ func main() {
 		return
 	}
 
-	a := &app{started: started, port: *port, host: *host, tailscale: findTailscale(), token: newToken()}
+	a := &app{started: started, port: *port, host: *host, tailscale: findTailscale(),
+		token: newToken(), audit: newAudit()}
 	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", *host, *port))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "端口被占用或无法监听：%v\n", err)

@@ -68,7 +68,13 @@ func findWindow(part string) uintptr {
 func focusWindow(part string) bool {
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		if hwnd := findWindow(part); hwnd != 0 {
+		hwnd := findWindow(part)
+		if hwnd == 0 && part != "Tailnet Panel" {
+			// The SPA sets the window title to its own <title>, so the suffix in
+			// our own string is not there to match. Fall back to the plain name.
+			hwnd = findWindow("Tailnet Panel")
+		}
+		if hwnd != 0 {
 			procShowWindow.Call(hwnd, 9) // SW_RESTORE
 			procSetForeground.Call(hwnd)
 			return true
@@ -121,8 +127,10 @@ func openWindow(url string) int {
 	}
 	started := time.Now()
 	err := command.Wait()
-	if time.Since(started) < 2*time.Second && findWindow(windowTitle) != 0 {
-		// Delegated to an instance that already owns the profile: keep serving.
+	if time.Since(started) < 2*time.Second {
+		// Two second-exits mean Edge handed the URL to the instance that owns this
+		// profile: the window exists but is not ours to wait on. Nobody would be
+		// serving if we returned here.
 		waitForever()
 	}
 	if err != nil {
