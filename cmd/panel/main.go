@@ -279,37 +279,50 @@ func (a *app) health(w http.ResponseWriter) {
 }
 
 func (a *app) status(w http.ResponseWriter) {
+	body, code := a.snapshotJSON()
+	writeRaw(w, code, body)
+}
+
+// snapshotJSON is the one place that decides what a status request gets: fresh
+// data when the CLI answers, the previous document when it does not, and only
+// then an error. Both the page and the MCP tool go through it, so they cannot
+// disagree about whether Tailscale is up.
+func (a *app) snapshotJSON() ([]byte, int) {
 	if a.snapshot.fresh(5 * time.Second) {
-		writeRaw(w, a.snapshot.code, a.snapshot.body)
-		return
+		return a.snapshot.body, a.snapshot.code
 	}
-	// tailscaled occasionally refuses `status --json` for a second or two (it
-	// exits 5 with nothing on either stream while its backend reconfigures). That
-	// is not "Tailscale is down", so: retry a few times, and if it still refuses,
-	// show the last good document rather than an error page.
 	raw, err := a.cliRetry("status", "--json")
-	if err != nil {
-		if a.snapshot.body != nil {
-			w.Header().Set("X-Panel-Stale", "1")
-			writeRaw(w, a.snapshot.code, a.snapshot.body)
-			return
+	if err == nil {
+		if snapshot, buildErr := buildSnapshot(raw); buildErr == nil {
+			body, _ := json.Marshal(snapshot)
+			a.snapshot = cached{at: time.Now(), code: 200, body: body}
+			return body, 200
 		}
-		body, _ := json.Marshal(map[string]any{
-			"error": "读取 tailscale 状态失败", "code": "tailscale_not_connected",
-			"hint": "确认 Tailscale 已登录并正在运行。",
-		})
-		writeRaw(w, 502, body)
-		return
 	}
-	snapshot, err := buildSnapshot(raw)
+	if a.snapshot.body != nil {
+		return a.snapshot.body, a.snapshot.code
+	}
+	message := "读取 tailscale 状态失败"
 	if err != nil {
-		body, _ := json.Marshal(map[string]any{"error": "tailscale 返回的不是合法 JSON", "code": "tailscale_bad_output"})
-		writeRaw(w, 502, body)
-		return
+		message += "（" + friendlyCLIError(err) + "）"
 	}
-	body, _ := json.Marshal(snapshot)
-	a.snapshot = cached{at: time.Now(), code: 200, body: body}
-	writeRaw(w, 200, body)
+	body, _ := json.Marshal(map[string]any{
+		"error": message, "code": "tailscale_not_connected",
+		"hint": "确认 Tailscale 已登录并正在运行。",
+	})
+	return body, 502
+}
+
+// friendlyCLIError turns the CLI's exit codes into something a caller can act on.
+func friendlyCLIError(err error) string {
+	text := err.Error()
+	if strings.Contains(text, "exit status 5") {
+		return "退出码 5，访问被拒绝：确认 Tailscale 正在运行，且面板用当前登录用户启动"
+	}
+	if strings.Contains(text, "context deadline") {
+		return "tailscaled 在规定时间内没有应答"
+	}
+	return text
 }
 
 func (a *app) netcheckView(w http.ResponseWriter) {

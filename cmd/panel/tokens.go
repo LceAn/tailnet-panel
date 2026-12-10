@@ -185,14 +185,12 @@ func (a *app) mcpView() map[string]any {
 		"path":     a.tokens.path,
 		"readonly": false,
 		"scopes":   tokenScopes,
-		"tools":    []any{},
+		"tools":    builtinMetadata(),
 		"tokens":   tokens,
 		"count":    len(tokens),
 		"guard":    nil,
 		"audit":    true,
 		"engine":   "go",
-		"toolsUnavailable": "面板内建工具（devices/ACL/DNS）在 Go 引擎里还没接入；" +
-			"中枢账号的工具可用。",
 	}
 }
 

@@ -198,7 +198,7 @@ func toStrings(value any) []string {
 func (a *app) whois(ip string) (map[string]any, error) {
 	raw, err := a.cliRetry("whois", "--json", ip)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("whois 失败（%s）", friendlyCLIError(err))
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {

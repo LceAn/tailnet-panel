@@ -101,7 +101,7 @@ func (a *app) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 func (a *app) profileTools(entry tokenEntry) ([]map[string]any, error) {
 	out := []map[string]any{}
 	if entry.Profile == "" {
-		return out, nil // panel-scope token: builtin tools are not in this engine yet
+		return builtinCatalog(entry.Scopes), nil
 	}
 	prof, ok := a.hub.findProfile(entry.Profile)
 	if !ok {
@@ -182,8 +182,7 @@ func (a *app) mcpCall(w http.ResponseWriter, id json.RawMessage, entry tokenEntr
 		return
 	}
 	if entry.Profile == "" {
-		writeJSON(w, 200, rpcError(id, -32601,
-			"Go 引擎还没有内建工具；请用绑定 Profile 的令牌调用中枢账号的工具"))
+		writeJSON(w, 200, rpcResult(id, a.callBuiltin(entry, call.Name, call.Arguments)))
 		return
 	}
 	prof, ok := a.hub.findProfile(entry.Profile)
