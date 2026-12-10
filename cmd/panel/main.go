@@ -50,6 +50,8 @@ type app struct {
 	audit    *auditLog
 	hub      *hubStore
 	tokens   *tokenStore
+	settings *settingsStore
+	noWindow bool
 }
 
 // cached keeps one JSON body for a short while. The CLI is the slowest thing in
@@ -195,6 +197,18 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, a.cpAccount())
+	case "/api/app/settings":
+		if r.Method == http.MethodPost {
+			a.settingsWrite(w, r)
+			return
+		}
+		writeJSON(w, 200, a.publicSettings(isLoopback(r.RemoteAddr)))
+	case "/api/daemon":
+		if r.Method == http.MethodPost {
+			a.daemonWrite(w, r)
+			return
+		}
+		writeJSON(w, 200, daemonView(os.Getpid(), a.host, a.port, a.noWindow))
 	case "/api/hub":
 		writeJSON(w, 200, a.hubView())
 	case "/api/hub/serve":
@@ -219,11 +233,8 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/netcheck":
 		a.netcheckView(w)
 	case "/api/app/caps":
-		// This engine is read-only by construction: there is no window surface to
-		// change settings from, so the page hides 面板设置 instead of offering a
-		// button that would answer 501.
 		writeJSON(w, 200, map[string]any{
-			"desktop": false, "panelSettings": false, "readonly": true, "version": version,
+			"desktop": true, "panelSettings": true, "readonly": false, "version": version,
 		})
 	case "/api/app/shell-token":
 		if !isLoopback(r.RemoteAddr) {
@@ -411,7 +422,8 @@ func main() {
 	}
 
 	a := &app{started: started, port: *port, host: *host, tailscale: findTailscale(),
-		token: newToken(), audit: newAudit(), hub: newHub(), tokens: newTokens()}
+		token: newToken(), audit: newAudit(), hub: newHub(), tokens: newTokens(),
+		settings: newSettings(), noWindow: *noWindow}
 	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", *host, *port))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "端口被占用或无法监听：%v\n", err)
@@ -425,6 +437,7 @@ func main() {
 	go a.versionOnce()
 
 	if *noWindow {
+		writeDaemonState(*host, *port)
 		server.Serve(listener)
 		return
 	}

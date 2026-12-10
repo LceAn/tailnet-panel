@@ -29,7 +29,9 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o "dist/TailnetPanel-go.exe" 
 | `/api/mcp`、`/api/mcp/token` | ✅ 令牌签发/撤销，共用 mcp.json |
 | `/mcp`、`/mcp/p/<profile>` | ✅ initialize / tools/list / tools/call（上游代理） |
 | OAuth 授权、面板内建工具、tailscale serve | ⛔ 明确 501 |
-| 审计(guard) / 面板设置 | ⛔ 501 `not_implemented` |
+| `/api/app/settings`（读/写 panel.json） | ✅ 与 Python 同一套字段与校验 |
+| `/api/daemon`（状态 + 开机自启） | ✅ Startup 文件夹脚本；启停仍走命令行 |
+| 审计(guard) | ⛔ 501 `not_implemented` |
 
 ## 它现在能看的
 
