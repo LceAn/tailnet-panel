@@ -14,10 +14,11 @@
 
 [English](README.md) · 简体中文
 
-> **桌面优先。** 从 1.11.0 起，**只有桌面窗口能改「面板设置」**（监听地址、访问口令、
-> Web 开关、只读模式、常驻/自启）——浏览器打开同一个地址时侧栏没有这一页，直接调用
-> 那几个接口会得到 403 `desktop_only`。设备、策略、令牌这些日常操作，浏览器照常能做。
-> 更早那套「浏览器也能改面板设置」的形态已归档到 [`archive/web-console/`](archive/web-console/)。
+> **桌面优先。** 从 2.0.0 起，桌面程序是 **Go 引擎**：一个进程、双击即开（约 0.1 s），
+> 与 Python 版共用同一份配置（`panel.json` / `config.json` / `hub.json` / `mcp.json`）。
+> 唯一还没接的是**审计队列**（挂起 + 人工审批），页面上会如实写「已关闭 · 所有调用直接放行」。
+> 浏览器打开同一个地址是只读视图：侧栏没有「面板设置」，写接口 403 `desktop_only`。
+> 旧的浏览器可写形态归档在 [`archive/web-console/`](archive/web-console/)。
 
 ![概览](docs/screenshots/overview.png)
 

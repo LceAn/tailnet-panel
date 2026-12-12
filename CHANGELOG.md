@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] — 2026-12-12
+
+桌面程序换引擎了。同一个前端、同一份配置文件（`panel.json` / `config.json` /
+`hub.json` / `mcp.json`），后端从 Python 换成 Go：**一个进程、一次启动、没有解包**。
+
+### 现在能用的
+
+* 概览、设备（只读 + 控制面动作）、网络、访问策略、账户、代码托管、
+  MCP（令牌签发 / Profile / `/mcp` JSON-RPC）、本机设置、日志、关于、面板设置、
+  常驻与开机自启
+* 内建 MCP 工具 11 个（`tailnet_status` `list_devices` `get_device` `update_device`
+  `delete_device` `get_acl` `set_acl` `get_dns` `set_dns` `whois` `approval_status`），
+  按令牌作用域过滤
+* 启动：从双击到能渲染约 0.1 s（进程内监听 1 ms），单进程
+
+### 还没接的
+
+* 审计队列（guard）：页面如实显示「已关闭 · 所有调用直接放行」，写入 501；
+  调用仍逐条写入审计日志
+* OAuth 授权：添加账号只支持访问令牌（PAT）
+* `tailscale serve` 一键暴露：`/api/hub/serve` 返回未接管并给出等价命令
+* 设置页的重启按钮（`restartSupported:false`）
+
+Python 版仍在仓库里（`tailnet_panel/`），端口 8861 被 Go 版接走；要对照运行可用
+`--port 8899` 起 Python 版。
+
 ## [1.11.2] — 2026-12-09
 
 The one-file build was the wrong shape for a desktop app: it unpacked ~10 MB into
