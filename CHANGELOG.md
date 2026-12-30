@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### 修复
 
 - Linux 和 macOS 的启动脚本现在能保留路径中的单引号和空格。测试分别验证 Windows 与 POSIX 的参数格式。
+- Windows 桌面 CI 指定 `--onefile` 构建，确保启动验收和上传使用同一个文件。默认本地构建仍输出目录。
 
 ## [2.0.0] — 2026-12-12
 

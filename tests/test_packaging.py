@@ -9,6 +9,8 @@ reach it. These tests read the recipes and hold the line.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -34,6 +36,18 @@ class SmallSpecTests(unittest.TestCase):
     def test_it_stays_a_single_windowed_file(self):
         self.assertIn("console=False", self.text)
         self.assertNotIn("COLLECT(", self.text)
+
+    def test_ci_builds_the_single_file_used_by_the_smoke_test(self):
+        workflow = reads(REPO / ".github" / "workflows" / "ci.yml")
+        command = next(line.strip() for line in workflow.splitlines()
+                       if line.strip().startswith("run: python packaging/build.py")
+                       and "--native" not in line)
+        self.assertIn("--onefile", command.split())
+        result = subprocess.run(
+            [sys.executable, str(REPO / "packaging" / "build.py"), "--onefile", "--dry-run"],
+            cwd=REPO, text=True, stdout=subprocess.PIPE, check=True,
+        )
+        self.assertIn(str(SMALL), result.stdout)
 
 
 class NativeSpecTests(unittest.TestCase):

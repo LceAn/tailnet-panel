@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller recipe for the desktop build.
 
-Build with ``python packaging/build.py``; the result is a single windowed
+Build with ``python packaging/build.py --onefile``; the result is a single windowed
 executable in ``dist/``. The front end is shipped as data (it is read from disk
 at runtime, not imported), and ``tailnet_panel.demo`` is imported lazily by the
 CLI, so it has to be named as a hidden import or --demo disappears in the bundle.

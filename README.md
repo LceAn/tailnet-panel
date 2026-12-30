@@ -138,7 +138,8 @@ Want a double-clickable `.exe` instead:
 
 ```bash
 pip install pyinstaller
-python packaging/build.py            # -> dist/Tailnet Panel.exe  (~10 MB, one file)
+python packaging/build.py            # -> dist/Tailnet Panel/    (directory, Edge/Chrome)
+python packaging/build.py --onefile  # -> dist/Tailnet Panel.exe (single file)
 python packaging/build.py --native   # -> dist/Tailnet Panel/    (directory, Qt window)
 ```
 
@@ -622,7 +623,7 @@ node --test tests/hujson.test.mjs                # 5 tests for the HuJSON parser
 python -m tailnet_panel --demo            # manual poking
 python -m tailnet_panel.desktop --demo     # the desktop window, same data
 python packaging/make_icon.py             # regenerate icon.ico after editing the favicon
-python packaging/build.py                 # build the exe
+python packaging/build.py --onefile       # build the single-file exe
 ruff check .                              # optional, config in pyproject.toml
 ```
 

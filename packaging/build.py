@@ -1,10 +1,11 @@
 """Build the Windows desktop executable.
 
-    python packaging/build.py             # dist/Tailnet Panel.exe (Edge window)
+    python packaging/build.py             # dist/Tailnet Panel/ (Edge window)
+    python packaging/build.py --onefile   # dist/Tailnet Panel.exe (Edge window)
     python packaging/build.py --native    # dist/Tailnet Panel/ (Qt window)
 
-The default build is one file of ~10 MB and opens the panel in an Edge/Chrome
-app window. ``--native`` ships Qt WebEngine so the panel gets a real application
+The default build is a directory and opens the panel in an Edge/Chrome app
+window. Use ``--onefile`` to package the standalone executable used by CI. ``--native`` ships Qt WebEngine so the panel gets a real application
 window; that is a directory, so it is collected rather than packed — unpacking
 200 MB of Qt on every launch would take 50 seconds.
 """

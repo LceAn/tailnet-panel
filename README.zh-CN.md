@@ -145,7 +145,8 @@ tailnet-panel-desktop --shell app
 
 ```bash
 pip install pyinstaller
-python packaging/build.py            # -> dist/Tailnet Panel.exe（约 10 MB，单文件）
+python packaging/build.py            # -> dist/Tailnet Panel/（目录，Edge/Chrome 窗口）
+python packaging/build.py --onefile  # -> dist/Tailnet Panel.exe（单文件）
 python packaging/build.py --native   # -> dist/Tailnet Panel/（目录，Qt 原生窗口）
 ```
 
@@ -520,7 +521,7 @@ node --test tests/hujson.test.mjs                # 5 个测试，覆盖 HuJSON �
 python -m tailnet_panel --demo            # 手工点一点
 python -m tailnet_panel.desktop --demo     # 桌面窗口形态
 python packaging/make_icon.py             # 改完 favicon 后重生成 icon.ico
-python packaging/build.py                 # 打 exe
+python packaging/build.py --onefile       # 构建单文件 exe
 ruff check .                              # 可选，配置在 pyproject.toml
 ```
 
