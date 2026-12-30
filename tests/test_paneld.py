@@ -124,13 +124,15 @@ class DaemonCase(unittest.TestCase):
         self.assertFalse(paneld.autostart_state()["enabled"])
 
     def test_wrapper_quotes_paths_with_spaces(self):
-        original = paneld._launch_command
-        paneld._launch_command = lambda: [r"C:\Program Files\App\app.exe"]
-        try:
+        binary = r"C:\Program Files\App\app.exe" if os.name == "nt" else "/opt/My App/app"
+        with mock.patch.object(paneld, "_launch_command", return_value=[binary]):
             script = paneld._wrapper_script("127.0.0.1", 8724)
-        finally:
-            paneld._launch_command = original
-        self.assertIn(r'"C:\Program Files\App\app.exe"', script)
+        if os.name == "nt":
+            self.assertIn(f'"{binary}"', script)
+        else:
+            import shlex
+            self.assertEqual(shlex.split(script.splitlines()[-1]),
+                             [binary, "--host", "127.0.0.1", "--port", "8724", "--no-open"])
         self.assertIn("--port 8724", script)
 
     # ------------------------------------------------------------------ misc
@@ -263,6 +265,19 @@ class HttpTests(DaemonCase):
         status, body = self.call("GET", "/api/daemon/log?lines=5")
         self.assertEqual(status, 200)
         self.assertIn("ready", body["text"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell syntax")
+    def test_wrapper_preserves_apostrophes_and_shell_characters(self):
+        import shlex
+        binary = "/opt/Alice's app/bin/hub"
+        root = "/opt/Alice's app"
+        with mock.patch.object(paneld, "_source_root", return_value=root), mock.patch.object(
+            paneld, "_launch_command", return_value=[binary, "$literal"]
+        ):
+            lines = paneld._wrapper_script("127.0.0.1", 8724).splitlines()
+        self.assertEqual(shlex.split(lines[-3]), ["export", "PYTHONPATH=" + root])
+        self.assertEqual(shlex.split(lines[-2]), ["cd", root])
+        self.assertEqual(shlex.split(lines[-1])[:2], [binary, "$literal"])
 
 
 if __name__ == "__main__":  # pragma: no cover

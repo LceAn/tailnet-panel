@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -409,9 +410,10 @@ def _wrapper_script(host: str, port: int) -> str:
         where = 'cd /d "%s"\r\n' % root if root else ""
         path = 'set "PYTHONPATH=%s"\r\n' % root if root else ""
         return "@echo off\r\n%s%s%s\r\n" % (where, path, quoted)
-    quoted = " ".join("'%s'" % part if " " in part else part for part in command)
-    path = "export PYTHONPATH='%s'\n" % root if root else ""
-    where = "cd '%s'\n" % root if root else ""
+    quoted = shlex.join(command)
+    quoted_root = shlex.quote(str(root)) if root else ""
+    path = "export PYTHONPATH=%s\n" % quoted_root if root else ""
+    where = "cd %s\n" % quoted_root if root else ""
     return "#!/bin/sh\nexport %s=1\n%s%s%s\n" % (ENV_DAEMON, path, where, quoted)
 
 

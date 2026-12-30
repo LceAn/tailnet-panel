@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2026-12-31
+
+### 修复
+
+- Linux 和 macOS 的启动脚本现在能保留路径中的单引号和空格。测试分别验证 Windows 与 POSIX 的参数格式。
+
 ## [2.0.0] — 2026-12-12
 
 桌面程序换引擎了。同一个前端、同一份配置文件（`panel.json` / `config.json` /
