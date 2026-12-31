@@ -143,3 +143,62 @@ class PathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PrivateHistoryTests(unittest.TestCase):
+    def test_mask_before_persist_search_and_restore(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "operations.log"
+            path.write_bytes(b'\xff\n{"action":"old","detail":{"authorization":"fixture-old"}}\n')
+            log = AuditLog(path)
+            entry = log.record("local.prefs", detail={
+                "nested": [{"apiKey": "fixture-a", "label": "kitchen"}],
+                "client_secret": "fixture-b",
+                "url": "https://demo.invalid/a?access_token=fixture-c&n=2",
+            }, error="upstream Bearer fixture-d")
+            self.assertIn("kitchen", str(entry))
+            self.assertNotIn("fixture-", str(entry))
+            self.assertEqual(log.read(query="fixture-"), [])
+            self.assertNotIn(b"fixture-", path.read_bytes().splitlines()[-1])
+            self.assertEqual(len(AuditLog(path).read()), 2)
+            self.assertNotIn("fixture-", str(AuditLog(path).read()))
+
+    def test_record_and_read_are_isolated(self):
+        log = AuditLog()
+        detail = {"nested": [{"label": "original"}]}
+        a = log.record("panel.settings", detail=detail)
+        detail["nested"][0]["label"] = "changed"
+        a["result"] = "other"
+        log.read()[0]["detail"].clear()
+        saved = log.read()[0]
+        self.assertEqual(saved["result"], "ok")
+        self.assertEqual(saved["detail"]["nested"][0]["label"], "original")
+
+    def test_count_matches_before_limit(self):
+        log = AuditLog()
+        log.record("auth.login", result="error", error="rejected")
+        log.record("mcp.call", source="mcp", target="LAB", result="error")
+        log.record("mcp.call", source="mcp", target="LAB2", result="error")
+        log.record("panel.settings")
+        page = log.page(1, kind="error", query="lab")
+        self.assertEqual((page["total"], page["matched"]), (4, 2))
+        self.assertEqual([e["target"] for e in page["entries"]], ["LAB2"])
+
+    def test_torn_tail_cannot_swallow_next_valid_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "operations.log"
+            path.write_bytes(b'{"action":"first"}\n{"broken":')
+            log = AuditLog(path)
+            log.record("auth.login")
+            self.assertEqual([e["action"] for e in AuditLog(path).read()], ["auth.login", "first"])
+
+    def test_readonly_history_fails_clear_and_keeps_memory(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "operations.log"
+            log = AuditLog(path)
+            log.record("panel.settings")
+            with patch.object(Path, "unlink", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    log.clear()
+            self.assertEqual(log.count(), 1)
+            self.assertTrue(path.exists())

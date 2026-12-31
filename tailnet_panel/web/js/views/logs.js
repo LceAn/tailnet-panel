@@ -15,7 +15,7 @@ export const meta = {
     const log = S.log;
     if (!log) return "写操作、认证与 MCP 调用的记录";
     const where = log.persistent ? prettyPath(log.path) : "仅本次运行（演示模式）";
-    return `${log.total} 条 · ${where}`;
+    return `最近 ${esc(log.total)} 条 · ${esc(where)}`;
   },
 };
 
@@ -24,6 +24,7 @@ const FILTERS = [
   { id: "panel", label: "面板" },
   { id: "mcp", label: "MCP" },
   { id: "guard", label: "审计" },
+  { id: "auth", label: "登录" },
   { id: "error", label: "失败" },
 ];
 
@@ -66,6 +67,8 @@ const LABELS = {
 
 let kind = "";
 let query = "";
+let revision = 0;
+let limit = 200;
 
 export async function render(root) {
   root.innerHTML = shell();
@@ -74,11 +77,11 @@ export async function render(root) {
 }
 
 function shell() {
-  return `<div class="stack">
+  return `<div class="stack log-page">
     <div class="toolbar">
       <div class="search-inline grow">
         ${icon("search", 14)}
-        <input class="input" id="logSearch" placeholder="搜索动作、设备、令牌名、错误…" autocomplete="off" spellcheck="false" value="${esc(query)}">
+        <input class="input" id="logSearch" aria-label="搜索日志" placeholder="搜索动作、设备、令牌名、错误…" autocomplete="off" spellcheck="false" value="${esc(query)}">
       </div>
       <div class="filters">
         ${FILTERS.map((f) => `<button data-kind="${f.id}" aria-pressed="${f.id === kind}">${esc(f.label)}</button>`).join("")}
@@ -87,44 +90,75 @@ function shell() {
       <button class="btn sm ghost" id="logClear">${icon("trash", 12)} 清空</button>
     </div>
     <div class="card"><div id="logBody"><div class="card-body"><div class="sk" style="height:200px"></div></div></div></div>
+    <div class="toolbar">
+      <span id="logSummary" class="small muted grow" role="status"></span>
+      <button id="logMore" class="btn sm" hidden>加载更多</button>
+    </div>
     <p class="small muted-2">
-      只记录写操作、认证与 MCP 调用，浏览页面不会写入。每条都带来源 IP；MCP 调用另外记录是哪个令牌做的。
+      显示最近 2,000 条记录。操作、认证与 MCP 调用会写入日志，来源和耗时以实际记录为准。
     </p>
   </div>`;
 }
 
 function bind(root) {
+  const body = root.querySelector("#logBody");
+  let timer = 0;
   root.querySelectorAll("[data-kind]").forEach((btn) => {
     btn.addEventListener("click", () => {
       kind = btn.dataset.kind;
+      clearTimeout(timer);
+      limit = 200;
       root.querySelectorAll("[data-kind]").forEach((other) =>
         other.setAttribute("aria-pressed", other.dataset.kind === kind ? "true" : "false"));
       load(root);
     });
   });
-  let timer = 0;
   root.querySelector("#logSearch").addEventListener("input", (ev) => {
     query = ev.target.value;
+    revision++;
+    limit = 200;
+    root.querySelector("#logMore").hidden = true;
     clearTimeout(timer);
-    timer = setTimeout(() => load(root), 250);
+    timer = setTimeout(() => { if (body.isConnected) load(root); }, 250);
   });
-  root.querySelector("#logReload").addEventListener("click", () => load(root));
+  root.querySelector("#logReload").addEventListener("click", () => {
+    clearTimeout(timer);
+    load(root);
+  });
+  root.querySelector("#logMore").addEventListener("click", () => {
+    limit = Math.min(2000, limit + 200);
+    load(root);
+  });
   root.querySelector("#logClear").addEventListener("click", () => clear(root));
 }
 
 async function load(root) {
   const body = root.querySelector("#logBody");
+  if (!body) return;
+  const current = ++revision;
+  const more = root.querySelector("#logMore");
+  const summary = root.querySelector("#logSummary");
+  more.hidden = true;
+  summary.textContent = "正在读取…";
   try {
-    const params = new URLSearchParams({ limit: "200" });
+    const params = new URLSearchParams({ limit: String(limit) });
     if (kind) params.set("kind", kind);
     if (query.trim()) params.set("q", query.trim());
-    S.log = await get("/api/log?" + params.toString());
+    const page = await get("/api/log?" + params.toString());
+    if (current !== revision || !body.isConnected) return;
+    S.log = page;
   } catch (err) {
+    if (current !== revision || !body.isConnected) return;
+    summary.textContent = "读取失败，请刷新重试";
     body.innerHTML = `<div class="card-body"><div class="result-line bad">${icon("alert", 14)}
       <span class="grow">读取日志失败：${esc(err.hint || err.message)}</span></div></div>`;
     return;
   }
   body.innerHTML = table(S.log.entries || []);
+  const shown = (S.log.entries || []).length;
+  const matched = S.log.matched ?? shown;
+  summary.textContent = `已显示 ${shown} 条，匹配 ${matched} 条`;
+  more.hidden = shown >= matched || limit >= 2000;
   const sub = document.getElementById("psub");
   if (sub && S.view === "logs") sub.innerHTML = meta.subtitle();
 }
@@ -200,7 +234,7 @@ function clock(ts) {
 async function clear(root) {
   const ok = await confirmDialog({
     title: "清空日志",
-    body: `这会删掉全部 ${S.log ? S.log.total : 0} 条记录，包括这次清空本身之外的历史。文件会被删除，无法恢复。`,
+    body: `当前日志和轮转备份都会删除，包括筛选后隐藏的记录。此操作无法撤销，清空动作会保留一条记录。`,
     confirmText: "清空",
     danger: true,
   });

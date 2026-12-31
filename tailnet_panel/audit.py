@@ -21,6 +21,8 @@ backend and the test suite use, so neither writes fake history to disk.
 from __future__ import annotations
 
 import collections
+import copy
+import re
 import json
 import os
 import threading
@@ -43,6 +45,32 @@ MAX_MEMORY = 2000
 WRITE_PREFIXES = ("panel.", "device.", "acl.", "dns.", "key.", "account.",
                   "local.", "tailnet.", "mcp.token", "log.", "hub.", "guard.",
                   "daemon.", "oauth.")
+
+
+# Keep record identifiers (e.g. "mcp.token.create") useful. Mask secret
+# fields in nested details and common credentials in free-form error strings.
+_PRIVATE = re.compile(
+    r"(?:secret|token|password|passwd|apikey|authkey|privatekey|credential|"
+    r"authorization|cookie|session|accesskey|signingkey)s?$", re.I)
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[^\s,\"'<>;]+")
+_ASSIGN = re.compile(
+    r"""(?i)(\b(?:[\w.-]{0,64}(?:token|secret|password|passwd|api[_-]?key|auth[_-]?key)|cookie)\s*=\s*)[^&\s,"'<>;]+""")
+_USERINFO = re.compile(r"(?i)(https?://)[^/?#@\s]+@")
+
+
+def _private_copy(value: Any, depth: int = 0) -> Any:
+    if depth > 12:
+        return "[…]"
+    if isinstance(value, dict):
+        return {str(k): ("***" if _PRIVATE.search(re.sub(r"[-_.\s]", "", str(k)))
+                         else _private_copy(v, depth + 1)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_private_copy(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        value = _BEARER.sub(r"\1 ***", value)
+        value = _ASSIGN.sub(r"\1***", value)
+        return _USERINFO.sub(r"\1***@", value)
+    return value
 
 
 def default_path() -> Path:
@@ -98,11 +126,12 @@ class AuditLog:
             entry["ms"] = int(ms)
         if detail:
             entry["detail"] = detail
+        entry = _private_copy(entry)
         with self._lock:
             self._memory.append(entry)
             if self._path is not None:
                 self._append(entry)
-        return entry
+        return copy.deepcopy(entry)
 
     def _append(self, entry: Dict[str, Any]) -> None:
         path = self._path
@@ -111,8 +140,13 @@ class AuditLog:
             if path.exists() and path.stat().st_size >= self._max_bytes:
                 self._rotate(path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            payload = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace")
+            with open(path, "a+b", opener=lambda p, flags: os.open(p, flags, 0o600)) as fh:
+                if fh.seek(0, os.SEEK_END):
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":
+                        payload = b"\n" + payload
+                fh.write(payload)
         except OSError:
             # A read-only home directory must not break the feature the entry is
             # about; the in-memory copy still renders in the UI.
@@ -121,30 +155,33 @@ class AuditLog:
     def _rotate(self, path: Path) -> None:
         backup = path.with_suffix(".log.1")
         try:
-            if backup.exists():
-                backup.unlink()
             os.replace(path, backup)
         except OSError:
             pass
 
     # ------------------------------------------------------------------- read
     def read(self, limit: int = 200, *, kind: str = "", query: str = "") -> List[Dict[str, Any]]:
-        """Newest first. ``kind`` is all/panel/mcp/error; ``query`` is a substring."""
+        """Return the newest matching entries, isolated from caller edits."""
+        return self.page(limit, kind=kind, query=query)["entries"]
+
+    def page(self, limit: int = 200, *, kind: str = "", query: str = "") -> Dict[str, Any]:
+        """Counts and results must describe the same bounded history."""
         limit = max(1, min(int(limit or 200), MAX_MEMORY))
         with self._lock:
             entries = list(self._memory)
         wanted = _kind_filter(kind)
         needle = (query or "").strip().lower()
         out: List[Dict[str, Any]] = []
+        matched = 0
         for entry in reversed(entries):
             if wanted and not wanted(entry):
                 continue
             if needle and needle not in _haystack(entry):
                 continue
-            out.append(entry)
-            if len(out) >= limit:
-                break
-        return out
+            matched += 1
+            if len(out) < limit:
+                out.append(copy.deepcopy(entry))
+        return {"entries": out, "total": len(entries), "matched": matched}
 
     def count(self) -> int:
         with self._lock:
@@ -155,38 +192,38 @@ class AuditLog:
         path = self._path
         if path is None:
             return []
-        entries: List[Dict[str, Any]] = []
+        entries: Deque[Dict[str, Any]] = collections.deque(maxlen=limit)
         for candidate in (path.with_suffix(".log.1"), path):
             try:
-                with candidate.open("r", encoding="utf-8") as fh:
-                    lines = fh.readlines()[-limit:]
+                with candidate.open("rb") as fh:
+                    # Bound restart cost even for oversized legacy files.
+                    start = max(0, fh.seek(0, os.SEEK_END) - MAX_BYTES * 2)
+                    fh.seek(start)
+                    if start:
+                        fh.readline()
+                    for line in fh:
+                        try:
+                            item = json.loads(line.decode("utf-8"))
+                        except (ValueError, RecursionError):
+                            continue
+                        if isinstance(item, dict):
+                            entries.append(_private_copy(item))
             except OSError:
                 continue
-            for line in lines:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict):
-                    entries.append(item)
-        return entries[-limit:]
+        return list(entries)
 
     # ------------------------------------------------------------------ clear
     def clear(self) -> int:
         """Drop everything; returns how many entries were discarded."""
         with self._lock:
             removed = len(self._memory)
-            self._memory.clear()
             if self._path is not None:
-                for path in (self._path, self._path.with_suffix(".log.1")):
+                for path in (self._path.with_suffix(".log.1"), self._path):
                     try:
-                        if path.exists():
-                            path.unlink()
-                    except OSError:
-                        pass
+                        path.unlink()
+                    except FileNotFoundError:
+                        continue
+            self._memory.clear()
         return removed
 
 

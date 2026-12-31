@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - Linux 和 macOS 的启动脚本现在能保留路径中的单引号和空格。测试分别验证 Windows 与 POSIX 的参数格式。
 - Windows 桌面 CI 指定 `--onefile` 构建，确保启动验收和上传使用同一个文件。默认本地构建仍输出目录。
 
+### 新增
+
+- 桌面端与 Python 端的日志支持筛选后计数、分批加载和移动端阅读。写入与读取时过滤常见凭据，容忍中断的末行。桌面端补齐轮转、清空确认及操作记录。
+
 ## [2.0.0] — 2026-12-12
 
 桌面程序换引擎了。同一个前端、同一份配置文件（`panel.json` / `config.json` /

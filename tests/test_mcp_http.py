@@ -178,6 +178,16 @@ class DisabledTests(HttpCase):
 
 
 class LogApiTests(HttpCase):
+    def test_filter_counts_include_matches_beyond_limit(self):
+        self.runtime.audit.record("auth.login", target="office")
+        self.runtime.audit.record("auth.login", target="Office TWO")
+        self.runtime.audit.record("panel.settings", target="Office THREE")
+        status, page, _ = self.json("GET", "/api/log?limit=1&kind=auth&q=office")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["matched"], 2)
+        self.assertGreaterEqual(page["total"], 3)
+        self.assertEqual([e["target"] for e in page["entries"]], ["Office TWO"])
+
     def test_writes_are_recorded(self):
         devices = self.runtime.cp.devices()["devices"]
         device = devices[0]

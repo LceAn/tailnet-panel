@@ -990,18 +990,20 @@ class BaseHandler(BaseHTTPRequestHandler):
         except ValueError:
             limit = 200
         return {
-            "entries": self.runtime.audit.read(
+            **self.runtime.audit.page(
                 limit,
                 kind=(query.get("kind", [""])[0] or ""),
                 query=(query.get("q", [""])[0] or "")),
-            "total": self.runtime.audit.count(),
             "path": self.runtime.audit.path,
             "persistent": self.runtime.audit.persistent,
             "now": time.time(),
         }
 
     def clear_log(self) -> Dict[str, Any]:
-        removed = self.runtime.audit.clear()
+        try:
+            removed = self.runtime.audit.clear()
+        except OSError as exc:
+            raise PanelError("日志未完全清除，请检查文件权限", code="log_clear_failed", status=500) from exc
         self.record("log.clear", detail={"removed": removed})
         return {"ok": True, "removed": removed}
 

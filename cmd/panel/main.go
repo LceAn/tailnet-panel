@@ -169,17 +169,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, value)
 	case "/api/log":
-		if r.Method == http.MethodDelete {
-			a.audit.clear()
-			writeJSON(w, 200, map[string]any{"ok": true})
-			return
-		}
-		limit := 200
-		if raw := r.URL.Query().Get("limit"); raw != "" {
-			fmt.Sscanf(raw, "%d", &limit)
-		}
-		entries := a.audit.read(limit)
-		writeJSON(w, 200, map[string]any{"entries": entries, "total": len(entries)})
+		a.audit.serve(w, r)
 	case "/api/account":
 		if r.Method == http.MethodPost {
 			body, err := readJSONBody(r)

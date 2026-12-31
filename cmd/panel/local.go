@@ -1,15 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
-	"time"
 )
 
 // ---------------------------------------------------------------- preferences
@@ -205,82 +200,4 @@ func (a *app) whois(ip string) (map[string]any, error) {
 		return nil, err
 	}
 	return doc, nil
-}
-
-// --------------------------------------------------------------------- audit
-
-type auditEntry map[string]any
-
-type auditLog struct {
-	path string
-	mu   sync.Mutex
-}
-
-func newAudit() *auditLog {
-	dir := filepath.Join(os.Getenv("APPDATA"), "TailnetPanel")
-	os.MkdirAll(dir, 0o755)
-	return &auditLog{path: filepath.Join(dir, "audit-go.jsonl")}
-}
-
-func (l *auditLog) record(action, target, result, errText string, detail map[string]any) {
-	now := float64(time.Now().UnixNano()) / 1e9
-	entry := auditEntry{
-		"action": action, "actor": "panel", "source": "web", "result": result,
-		"ts": round3(now), "at": time.Now().Format("2006-01-02T15:04:05"),
-	}
-	if target != "" {
-		entry["target"] = target
-	}
-	if errText != "" {
-		entry["error"] = errText
-	}
-	if detail != nil {
-		entry["detail"] = detail
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	file, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	line, _ := json.Marshal(entry)
-	file.Write(append(line, '\n'))
-}
-
-func (l *auditLog) read(limit int) []auditEntry {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	file, err := os.Open(l.path)
-	if err != nil {
-		return []auditEntry{}
-	}
-	defer file.Close()
-	entries := []auditEntry{}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		var entry auditEntry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err == nil {
-			entries = append(entries, entry)
-		}
-	}
-	// Newest first, like the Python reader.
-	for left, right := 0, len(entries)-1; left < right; left, right = left+1, right-1 {
-		entries[left], entries[right] = entries[right], entries[left]
-	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
-	}
-	return entries
-}
-
-func (l *auditLog) clear() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	os.Remove(l.path)
-}
-
-func round3(value float64) float64 {
-	return float64(int64(value*1000+0.5)) / 1000
 }

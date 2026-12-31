@@ -523,6 +523,10 @@ in [`docs/guard.md`](docs/guard.md).
 
 ## Logging
 
+Search by action, target, actor or error. The desktop Go engine and the Python server filter before limiting results. **加载更多** expands the selection in batches of 200 across the latest 2,000 retained entries. The API returns `total` for that window and `matched` for the filter before applying `limit`. Delayed responses from previous searches are ignored.
+
+Each engine keeps one rotated copy at 1 MiB. The Go log is `audit-go.jsonl` and its backup is `audit-go.jsonl.1`. Both readers skip damaged records and mask common credential fields, Bearer values and URL credentials before display. New records receive the same filtering before storage. Existing files are not rewritten. Free-form messages can still contain personal data. Review them before sharing.
+
 The 日志 page records **writes, logins and MCP calls** — browsing writes nothing:
 
 | Field | Example |
@@ -611,7 +615,7 @@ All responses are JSON. Writes need `X-Panel: 1`.
 | `GET` | `/api/daemon` | daemon state: running, pid, uptime, **whether it outlives the window**, autostart |
 | `GET` | `/api/daemon/log?lines=` | tail of `paneld.log` |
 | `POST` | `/api/daemon` | `{"action": "install"\|"uninstall"}` for autostart (local only) |
-| `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`guard`/`error`; DELETE clears it |
+| `GET`/`DELETE` | `/api/log?limit=&kind=&q=` | the audit log; `kind` is `panel`/`mcp`/`guard`/`auth`/`error`; DELETE clears it |
 
 Errors look like `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}`.
 

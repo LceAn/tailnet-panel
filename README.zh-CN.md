@@ -423,6 +423,10 @@ daemon 没有控制台，所以它的 stdout/stderr 都写进 `%APPDATA%\Tailnet
 
 ## 日志
 
+桌面 Go 版和 Python 版都先筛选再取数，支持按动作、对象、操作者和错误搜索。页面每次增加 200 条，最多查看最近 2,000 条。`total` 表示当前窗口内记录数，`matched` 是本次筛选命中数。快速切换条件时只显示最后一次请求的结果。
+
+Go 日志为 `audit-go.jsonl`，达到 1 MiB 后轮转并保留一份 `audit-go.jsonl.1`。两版均跳过损坏的记录，并在写入及读取时隐藏常见凭据字段、Bearer 值和网址中的身份信息。已有历史文件保持原样。自由文本中仍可能含个人信息，分享前请检查。清空涉及当前文件及备份，操作成功后会留下一条记录。
+
 「日志」页记的是**写操作、登录与 MCP 调用**，浏览不记：
 
 | 字段 | 例子 |
@@ -509,7 +513,7 @@ pid 文件在 `%APPDATA%\TailnetPanel\paneld\pid.json`。判断「在跑」要�
 | `GET`                 | `/api/daemon`                     | 常驻状态：是否在跑、pid、运行时长、**关掉窗口后是否还在**、开机自启 |
 | `GET`                 | `/api/daemon/log?lines=`          | `paneld.log` 的末尾若干行                        |
 | `POST`                | `/api/daemon`                     | `{"action": "install"\|"uninstall"}`：装/卸开机自启（仅本机） |
-| `GET`/`DELETE`        | `/api/log?limit=&kind=&q=`        | 操作日志：`kind` 取 `panel`/`mcp`/`guard`/`error`；DELETE 清空 |
+| `GET`/`DELETE`        | `/api/log?limit=&kind=&q=`        | 操作日志：`kind` 取 `panel`/`mcp`/`guard`/`auth`/`error`；DELETE 清空 |
 
 错误统一是 `{"error": "…", "code": "tailscale_not_connected", "hint": "…"}` 这种形状，`hint` 可以直接展示给用户。
 
